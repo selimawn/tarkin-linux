@@ -99,6 +99,8 @@ fi
 
 # 6. Format ext4 inside the regular image at the GPT start offset.
 # Providing the block count keeps mke2fs clear of the backup GPT.
+rm -rf "$ROOTFS/dev"
+mkdir -p "$ROOTFS/dev"
 mke2fs -b 4096 -t ext4 -F -L TARKIN-ROOT -m 1 \
   -E "offset=$((ROOT_START*512)),lazy_itable_init=0,lazy_journal_init=0,discard=0" \
   -d "$ROOTFS" "$OUT" "$((ROOT_SIZE/8))"

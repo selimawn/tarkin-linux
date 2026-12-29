@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stable SHA-256 of regular-file contents (sorted paths) for a tar or a tree.
 
-Used to pin the chromiumos kernel a173 snapshot: googlesource +archive
+Used to pin the pinned ChromiumOS kernel snapshot: googlesource +archive
 gzip wrappers are not bit-identical across downloads, but file contents are.
 """
 from __future__ import annotations
@@ -21,11 +21,17 @@ def _combine(items: list[tuple[str, str]]) -> tuple[str, int]:
 def from_tar(path: str) -> tuple[str, int]:
     items: list[tuple[str, str]] = []
     with tarfile.open(path, "r:*") as tar:
-        for member in tar.getmembers():
+        members = tar.getmembers()
+        top = members[0].name.rstrip('/')
+        # GitHub wraps the same tree in a directory named after the pinned commit.
+        prefix = top + '/' if top.startswith('chromiumos-third_party-kernel-') else ''
+        for member in members:
             if not member.isfile():
                 continue
             data = tar.extractfile(member).read()
-            name = "./" + member.name.lstrip("./")
+            if prefix and not member.name.startswith(prefix):
+                raise ValueError('File outside of GitHub archive prefix')
+            name = "./" + member.name.removeprefix(prefix).lstrip("./")
             items.append((name, hashlib.sha256(data).hexdigest()))
     return _combine(items)
 

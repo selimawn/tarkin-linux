@@ -1,33 +1,20 @@
 # Native aarch64 Debian trixie builder for Tarkin USB images.
 # Run privileged (chroot / bind-mounts).
-# Debian's vboot-utils ships futility (and depends on flashrom) but not
-# cgpt. We build only cgpt from a pinned vboot_reference snapshot, with
-# USE_FLASHROM=0 so we don't need libflashrom. flashrom may still be
-# present in this *builder* image via the futility package; it is never
-# copied into the USB image (verify checks it is absent from the rootfs).
+# Use Debian's cgpt and futility packages on all ARM64 runners.
 FROM debian:trixie
 ENV DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 LANG=C.UTF-8
-# Pinned vboot_reference (cgpt only).
-ARG VBOOT_COMMIT=e4b568f951f1cbfb844cc18b95cbcd0d3e54f5f8
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential bc bison flex libssl-dev libelf-dev libncurses-dev dwarves \
         kmod cpio rsync python3 python3-libfdt libfdt1 pkg-config \
         mmdebstrap debootstrap debian-archive-keyring ca-certificates \
         curl wget xz-utils lz4 zstd openssl \
-        vboot-utils u-boot-tools device-tree-compiler \
+        cgpt vboot-utils u-boot-tools device-tree-compiler \
         e2fsprogs dosfstools mtools gdisk fdisk parted \
         busybox-static \
         sudo fakeroot \
         git patch \
         uuid-dev \
-    && rm -rf /var/lib/apt/lists/* \
-    && curl -fsSL "https://chromium.googlesource.com/chromiumos/platform/vboot_reference/+archive/${VBOOT_COMMIT}.tar.gz" \
-        -o /tmp/vboot.tar.gz \
-    && mkdir -p /tmp/vboot \
-    && tar -C /tmp/vboot -xzf /tmp/vboot.tar.gz \
-    && make -C /tmp/vboot USE_FLASHROM=0 -j"$(nproc)" cgpt \
-    && install -m 755 /tmp/vboot/build/cgpt/cgpt /usr/bin/cgpt \
-    && rm -rf /tmp/vboot /tmp/vboot.tar.gz
+    && rm -rf /var/lib/apt/lists/*
 RUN test -x /usr/bin/futility \
     && test -x /usr/bin/cgpt \
     && test -x /usr/bin/mkimage \

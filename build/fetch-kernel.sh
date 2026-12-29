@@ -204,11 +204,6 @@ else
 fi
 TAR=$KERNEL_TAR
 
-# Reuse a leftover curl partial if the previous run died on the old gzip SHA.
-if [ ! -f "$TAR" ] && [ -f "$TAR.partial" ]; then
-	mv "$TAR.partial" "$TAR"
-fi
-
 tree_ok() {
 	# prints "DIGEST  COUNT" — compare both when a manifest pin exists.
 	got=$("$REPO/build/treehash.py" "$1")
@@ -223,7 +218,12 @@ tree_ok() {
 
 download() {
 	echo "téléchargement $URL"
-	curl -fL --retry 3 -o "$TAR.partial" "$URL"
+	if ! curl -fL --retry 2 --connect-timeout 15 --max-time 240 -o "$TAR.partial" "$URL"; then
+        [ "$HAVE_PIN" = 1 ] || return 1
+        mirror="https://codeload.github.com/external-mirrors/chromiumos-third_party-kernel/tar.gz/$KERNEL_REF"
+        echo "Archive amont indisponible, essai du même commit sur $mirror"
+        curl -fL --retry 2 --connect-timeout 15 --max-time 240 -o "$TAR.partial" "$mirror" || return 1
+    fi
 	mv "$TAR.partial" "$TAR"
 }
 
@@ -271,9 +271,12 @@ fi
 # Must run on a case-sensitive filesystem (see lib.sh / TARKIN_WORK).
 rm -rf "$KSRC"
 mkdir -p "$KSRC"
-# The chromiumos +archive tarball has files at the root of the tree
-# (Makefile, drivers/, ...), not under a versioned prefix.
-tar -C "$KSRC" -xzf "$TAR"
+# Both archive forms were checked against the pinned tree hash above.
+prefix=$(python3 -c 'import sys, tarfile; print(tarfile.open(sys.argv[1]).next().name)' "$TAR")
+case "$prefix" in
+    chromiumos-third_party-kernel-*) tar -C "$KSRC" --strip-components=1 -xzf "$TAR" ;;
+    *) tar -C "$KSRC" -xzf "$TAR" ;;
+esac
 [ -f "$KSRC/Makefile" ] || { echo "archive inattendue: pas de Makefile" >&2; exit 1; }
 gotn=$(find "$KSRC" -type f ! -type l | wc -l | tr -d ' ')
 if [ "$HAVE_PIN" = 1 ] && [ "$gotn" != "$WANTN" ]; then

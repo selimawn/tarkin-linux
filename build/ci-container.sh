@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 state="${RUNNER_TEMP:?}/tarkin"
 mkdir -p "$state"
 if ! docker image inspect tarkin-ci >/dev/null 2>&1; then
-    docker build -t tarkin-ci build
+    docker build --pull -t tarkin-ci build
 fi
 docker run --rm --privileged --tmpfs /work/.secrets:ro \
     -v "$PWD:/work" -v "$state:/w" -v "$state/nix:/nix" \
