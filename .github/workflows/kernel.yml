@@ -6,20 +6,74 @@ on:
         description: 'Optional: publish a new tarkin-vMAJOR.MINOR.PATCH after all builds pass'
         required: false
         type: string
+      reuse_run:
+        description: 'Optional: reuse verified kernel and recovery artifacts from an earlier build of identical inputs'
+        required: false
+        type: string
   push:
     tags: ['tarkin-v*']
 permissions:
   contents: read
 
 jobs:
+  source:
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    outputs:
+      run_id: ${{ steps.validate.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        if: inputs.reuse_run != ''
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: validate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.reuse_run }}
+        run: |
+          set -o pipefail
+          if [ -z "$SOURCE_RUN" ]; then exit 0; fi
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN"
+          commit=$(gh api "$endpoint" --jq '
+            select(.event == "workflow_dispatch" or .event == "push") |
+            select(.path == ".github/workflows/kernel.yml") | .head_sha')
+          test -n "$commit"
+          git merge-base --is-ancestor "$commit" "$GITHUB_SHA"
+          git diff --exit-code "$commit" "$GITHUB_SHA" -- \
+            build installer kernel firmware tools ':(exclude)installer/README.md'
+          for name in kernel recovery; do
+            artifact="tarkin-$name"
+            gh api "$endpoint/jobs" | jq -r --arg name "$name" \
+              '.jobs[] | select(.name == $name and .conclusion == "success") | .name' | grep -Fx "$name"
+            gh api "$endpoint/artifacts" | jq -r --arg artifact "$artifact" \
+              '.artifacts[] | select(.name == $artifact and (.expired | not)) | .name' | grep -Fx "$artifact"
+          done
+          echo "run_id=$SOURCE_RUN" >> "$GITHUB_OUTPUT"
   kernel:
+    needs: source
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: build/ci-container.sh 'bash installer/build/kernel.sh && bash build/export-kernel.sh'
+      - uses: actions/download-artifact@v4
+        if: needs.source.outputs.run_id != ''
+        with:
+          name: tarkin-kernel
+          path: out/kernel-release/
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.source.outputs.run_id }}
+      - if: needs.source.outputs.run_id == ''
+        run: build/ci-container.sh 'bash installer/build/kernel.sh && bash build/export-kernel.sh'
+      - run: (cd out/kernel-release && sha256sum --check SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: tarkin-kernel
@@ -56,6 +110,7 @@ jobs:
             bash installer/build/payloads.sh '$DISTRO'
             mkdir -p out/profile
             mv /w/installer/payload/'$DISTRO'.{zst,json} out/profile/
+            chmod 644 out/profile/'$DISTRO'.{zst,json}
           "
       - uses: actions/upload-artifact@v4
         with:
@@ -65,13 +120,25 @@ jobs:
           compression-level: 0
 
   recovery:
+    needs: source
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: |
+      - uses: actions/download-artifact@v4
+        if: needs.source.outputs.run_id != ''
+        with:
+          name: tarkin-recovery
+          path: out/recovery/
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.source.outputs.run_id }}
+      - if: needs.source.outputs.run_id == ''
+        run: |
           build/ci-container.sh '
             bash installer/build/recovery.sh
             mkdir -p out/recovery
