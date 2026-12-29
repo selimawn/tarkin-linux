@@ -1,0 +1,13 @@
+[Unit]
+Description=Agrandir le rootfs Tarkin au premier boot (clé USB, ou eMMC interne si tarkin.media=emmc)
+Documentation=file:///usr/local/share/doc/tarkin/DEBIAN.md
+After=local-fs.target
+ConditionPathExists=!/var/lib/tarkin/growroot-done
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tarkin-growroot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

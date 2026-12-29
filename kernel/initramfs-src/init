@@ -1,0 +1,177 @@
+#!/bin/busybox sh
+# Tarkin initramfs v2: try to switch_root onto the USB Debian rootfs (PARTUUID,
+# USB-confirmed only). If it is missing, fall back to the RAM diagnostic
+# shell and write BOOTLOG.TXT (dmesg) on the TARKININV FAT partition.
+# No network, no SSH. In the default (USB) mode it never mounts, fscks or
+# writes to mmcblk*. The eMMC install mode (kernel cmdline tarkin.media=emmc,
+# only in the eMMC image's KERN-A) mounts its root from the internal eMMC by
+# the PARTUUID given on that cmdline, read-only like the USB root.
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /dev/pts && mount -t devpts devpts /dev/pts
+mkdir -p /sys/kernel/debug && mount -t debugfs debugfs /sys/kernel/debug
+# Keep printk visible (do not drop to loglevel 4).
+if [ -w /proc/sys/kernel/printk ]; then
+	echo "7 7 7 7" > /proc/sys/kernel/printk
+fi
+# Speak on both the active console and tty0 (fbcon), in case they differ.
+banner() {
+	printf '%s\n' "$*"
+	if [ -c /dev/tty0 ] && [ -w /dev/tty0 ]; then
+		printf '%s\n' "$*" > /dev/tty0 2>/dev/null || true
+	fi
+}
+exec 0</dev/console 1>/dev/console 2>&1
+case " $(cat /proc/cmdline) " in
+*" tarkin.installer=1 "*) banner "Tarkin Linux • Installation USB • Ctrl+T pour le terminal dans le menu" ;;
+*) banner "TARKIN DEBIAN v2: initramfs $(uname -r) $(uname -m) uptime=$(cut -d. -f1 /proc/uptime)s" ;;
+esac
+mkdir -p /lib/firmware
+if [ -w /sys/module/firmware_class/parameters/path ]; then
+	printf '%s' /lib/firmware > /sys/module/firmware_class/parameters/path
+fi
+if [ -w /sys/kernel/debug/dynamic_debug/control ]; then
+	echo 'module firmware_class +p' > /sys/kernel/debug/dynamic_debug/control
+fi
+if [ -f /bin/tarkin-lib.sh ]; then . /bin/tarkin-lib.sh; fi
+
+# Write BOOTLOG.TXT on the USB TARKININV FAT (never mmcblk*). Safe to call
+# more than once; each call overwrites with a full current snapshot.
+write_bootlog() {
+	status=$*
+	# BOOTLOG.TXT lives on a USB TARKININV only; nothing to write in eMMC mode.
+	[ "${TARKIN_MEDIA:-usb}" = emmc ] && return 0
+	if ! grep -q " /mnt/data " /proc/mounts 2>/dev/null; then
+		TARKIN_MOUNT_WAIT=${TARKIN_MOUNT_WAIT:-8} tarkin-mount-data /mnt/data >/tmp/mount-data.out 2>&1 || {
+			banner "BOOTLOG: TARKININV introuvable, pas d'écriture FAT"
+			return 0
+		}
+	fi
+	srcdev=$(awk '$2=="/mnt/data" {print $1; exit}' /proc/mounts)
+	case "$srcdev" in
+		/dev/mmcblk*|/dev/mmc*|/dev/nvme*)
+			banner "BOOTLOG: refus d'écrire sur $srcdev"
+			umount /mnt/data 2>/dev/null || true
+			return 0 ;;
+	esac
+	{
+		echo "TARKIN DEBIAN v2 BOOTLOG"
+		echo "status=$status"
+		echo "date-utc=$(date -u 2>/dev/null || echo unknown)"
+		echo "uname=$(uname -a)"
+		echo "uptime=$(cat /proc/uptime 2>/dev/null)"
+		echo "mount-source=$srcdev"
+		echo "--- find-root.err ---"
+		cat /tmp/find-root.err 2>/dev/null || true
+		echo "--- mount-data ---"
+		cat /tmp/mount-data.out 2>/dev/null || true
+		echo "--- dmesg ---"
+		dmesg 2>/dev/null || true
+	} > /mnt/data/BOOTLOG.TXT
+	sync
+	banner "BOOTLOG.TXT écrit sur TARKININV ($srcdev)"
+}
+
+# AZERTY fr for the early console (keycodes stay US; this is a tty keymap).
+if [ -r /etc/keymap/fr.bmap ]; then
+	if loadkmap < /etc/keymap/fr.bmap 2>/tmp/loadkmap.err; then
+		banner "clavier: map AZERTY fr chargée"
+	elif [ -r /etc/keymap/fr-nrkeys256.bmap ] && loadkmap < /etc/keymap/fr-nrkeys256.bmap 2>/tmp/loadkmap.err; then
+		banner "clavier: map AZERTY fr chargée (NR_KEYS=256)"
+	else
+		banner "clavier: loadkmap fr a échoué: $(tr '\n' ' ' < /tmp/loadkmap.err 2>/dev/null)"
+	fi
+fi
+
+# Early attempt to record that init started (USB may still be enumerating).
+write_bootlog "initramfs started" || true
+
+# Wait for the USB rootfs (rootwait). Identification is PARTUUID + USB sysfs
+# only — never mmcblk*, even if a decoy disk has the same PARTUUID.
+ROOTDEV=""
+FIND_ROOT=tarkin-find-root
+MEDIA_LABEL=USB
+if [ "${TARKIN_MEDIA:-usb}" = emmc ]; then
+	FIND_ROOT=tarkin-find-emmc-root
+	MEDIA_LABEL=eMMC
+	banner "mode eMMC (tarkin.media=emmc), root PARTUUID=${ROOT_PARTUUID}"
+fi
+i=0
+while [ "$i" -lt 30 ]; do
+	if ROOTDEV=$($FIND_ROOT 2>/tmp/find-root.err); then
+		break
+	fi
+	i=$((i + 1))
+	sleep 1
+done
+
+if [ -n "$ROOTDEV" ]; then
+	banner "rootfs $MEDIA_LABEL trouvée: $ROOTDEV (PARTUUID=${ROOT_PARTUUID})"
+	mkdir -p /rootfs
+	# Optional fsck if a checker is present in the initramfs (none shipped).
+	if command -v e2fsck >/dev/null 2>&1; then
+		e2fsck -p "$ROOTDEV" || banner "e2fsck: code $? (on continue)"
+	fi
+	if mount -o ro "$ROOTDEV" /rootfs; then
+		# NixOS profiles link into /nix/store with absolute symlinks, which
+		# resolve correctly only after switch_root. Keep the generation dynamic.
+		nixos=0
+		if [ -f /rootfs/etc/NIXOS ] && [ -L /rootfs/nix/var/nix/profiles/system ]; then
+			nixos=1
+		fi
+		if [ "$nixos" = 1 ] || [ -x /rootfs/sbin/init ] || [ -x /rootfs/lib/systemd/systemd ]; then
+			banner "switch_root to $ROOTDEV"
+			write_bootlog "switch_root to $ROOTDEV" || true
+			# data + debugfs must not follow into the new root.
+			umount /mnt/data 2>/dev/null || true
+			umount /sys/kernel/debug 2>/dev/null || true
+			umount /dev/pts 2>/dev/null || true
+			mkdir -p /rootfs/proc /rootfs/sys /rootfs/dev /rootfs/run
+			mount --move /proc /rootfs/proc || mount -t proc proc /rootfs/proc
+			mount --move /sys /rootfs/sys || mount -t sysfs sysfs /rootfs/sys
+			mount --move /dev /rootfs/dev || mount -t devtmpfs devtmpfs /rootfs/dev
+			if [ "$nixos" = 1 ]; then
+				mount -t tmpfs -o mode=755,nosuid,nodev tmpfs /rootfs/run
+				mount -t devpts devpts /rootfs/dev/pts
+				ln -s /proc/self/fd /rootfs/dev/fd
+				exec switch_root /rootfs /nix/var/nix/profiles/system/init
+			fi
+			if [ -x /rootfs/sbin/init ]; then
+				exec switch_root /rootfs /sbin/init
+			fi
+			exec switch_root /rootfs /lib/systemd/systemd
+		fi
+		banner "pas de /sbin/init sur $ROOTDEV — démontee, fallback diag"
+		umount /rootfs || true
+	else
+		banner "échec de montage de $ROOTDEV — fallback diag"
+	fi
+fi
+
+banner "ERREUR: rootfs Debian introuvable (PARTUUID=${ROOT_PARTUUID:-?} sur un disque $MEDIA_LABEL confirmé)."
+if [ -s /tmp/find-root.err ]; then
+	cat /tmp/find-root.err
+	[ -c /dev/tty0 ] && [ -w /dev/tty0 ] && cat /tmp/find-root.err > /dev/tty0 2>/dev/null || true
+fi
+banner "Aucune écriture n'a été faite sur l'eMMC. Passage au shell diagnostique en RAM."
+write_bootlog "fallback diag shell (Debian root missing or unusable)" || true
+echo "--- firmware info passed by depthcharge (read-only, from /proc/device-tree) ---"
+for f in compatible model; do [ -e /proc/device-tree/$f ] && echo "$f: $(tr '\0' ' ' < /proc/device-tree/$f)"; done
+for f in fw-config sku-id board-id ram-code; do [ -e /proc/device-tree/firmware/coreboot/$f ] && echo "coreboot/$f: $(od -An -tx1 /proc/device-tree/firmware/coreboot/$f | tr -d ' \n')"; done
+echo "--- chargement des modules diag (uvcvideo, mt7925e, btusb + firmware) ---"
+load-diag-modules || true
+echo "--- partition données USB (inventaire, non lancé automatiquement) ---"
+if grep -q " /mnt/data " /proc/mounts 2>/dev/null || tarkin-mount-data /mnt/data; then
+	echo "Montée sur /mnt/data. Lancer manuellement: collect-inventory"
+	echo "tarkin-early-log peut écrire un journal précoce sur la FAT."
+	echo "BOOTLOG.TXT contient déjà le dmesg de cet échec."
+else
+	echo "Partition données introuvable ou refusée (ce n'est pas un USB avec le PARTUUID attendu)."
+	echo "Aucune écriture n'a été faite. Le shell reste disponible."
+fi
+echo "Commandes: test-input, evread -c -t 0, evread -t 15, dmesg, collect-inventory, tarkin-early-log"
+echo "           dmesg | grep -iE 'cros|keyb|i2c|hid|elan|uvc|mt792|firmware|drm'"
+echo "Reboot: 'reboot -f'. Ne jamais monter /dev/mmcblk*."
+while true; do setsid cttyhack sh -l || sh; done

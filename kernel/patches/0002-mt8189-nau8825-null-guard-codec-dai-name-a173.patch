@@ -1,0 +1,183 @@
+From: Chromebook bot <bot@git.selimawn.me>
+Subject: [PATCH] ASoC: mt8189: NULL-guard codec dai_name in nau8825 machine probe (a173)
+
+mt8189_nau8825_soc_card_probe compared dai_link->codecs->dai_name
+without checking for NULL. COMP_DUMMY() is an empty placeholder
+until snd_soc_fill_dummy_dai(); DT codecs are often of_node-only.
+
+On Tarkin (compatible mediatek,mt8189-rt5650-sound) this oopsed in
+deferred probe: I2SOUT1_BE has no dai-link in the DT (speaker path
+is ETDMOUT_SPK_PIN) so it kept COMP_DUMMY(), then
+strcmp(NULL, "cs35l41-pcm") NULL-deref'd (__pi_strcmp, x3='cs35l41-').
+The card never registered; aplay -l was empty.
+
+Match the RT5650 codec via dai_name or of_node compatible
+(realtek,rt5650). No hp-detect GPIO; jack init remains optional in
+the codec driver.
+
+---
+--- a/sound/soc/mediatek/mt8189/mt8189-nau8825.c
++++ b/sound/soc/mediatek/mt8189/mt8189-nau8825.c
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/pm_runtime.h>
+ #include <sound/pcm_params.h>
+ #include <sound/soc.h>
+@@ -1034,6 +1035,64 @@
+ 	},
+ };
+ 
++/*
++ * COMP_DUMMY() is an empty placeholder filled later by snd_soc_fill_dummy_dai().
++ * Until then codecs->dai_name is NULL. DT-provided codecs often have only
++ * of_node set (Tarkin: I2SOUT0_BE / I2SIN0_BE -> realtek,rt5650 at i2c 0x1a).
++ * I2SOUT1_BE has no dai-link in the Tarkin DT (speaker path is a GPIO pin
++ * ETDMOUT_SPK_PIN); it keeps COMP_DUMMY() and must not strcmp(NULL, "cs35l41-pcm").
++ */
++static bool mt8189_link_is(const struct snd_soc_dai_link *link, const char *name)
++{
++	return link && link->name && name && !strcmp(link->name, name);
++}
++
++static bool mt8189_codec_is(const struct snd_soc_dai_link *link,
++			    const char *dai_name, const char *const *compats)
++{
++	const struct snd_soc_dai_link_component *dlc;
++	int i;
++
++	if (!link || !link->num_codecs || !link->codecs)
++		return false;
++
++	dlc = link->codecs;
++	if (dai_name && dlc->dai_name && !strcmp(dlc->dai_name, dai_name))
++		return true;
++	if (!compats || !dlc->of_node)
++		return false;
++	for (i = 0; compats[i]; i++) {
++		if (of_device_is_compatible(dlc->of_node, compats[i]))
++			return true;
++	}
++	return false;
++}
++
++static bool mt8189_codec_is_dummy(const struct snd_soc_dai_link *link)
++{
++	const struct snd_soc_dai_link_component *dlc;
++
++	if (!link || !link->num_codecs || !link->codecs)
++		return true;
++	dlc = link->codecs;
++	if (dlc->of_node)
++		return false;
++	if (!dlc->dai_name && !dlc->name)
++		return true; /* unset COMP_DUMMY() placeholder */
++	if (dlc->dai_name && !strcmp(dlc->dai_name, "snd-soc-dummy-dai"))
++		return true;
++	if (dlc->name && !strcmp(dlc->name, "snd-soc-dummy"))
++		return true;
++	return false;
++}
++
++static const char *const mt8189_compat_nau8825[] = { "nuvoton,nau8825", NULL };
++static const char *const mt8189_compat_rt5650[] = { "realtek,rt5650", "realtek,rt5645", NULL };
++static const char *const mt8189_compat_rt5682s[] = { "realtek,rt5682s", NULL };
++static const char *const mt8189_compat_rt5682i[] = { "realtek,rt5682", "realtek,rt5682i", NULL };
++static const char *const mt8189_compat_es8326[] = { "everest,es8326", NULL };
++static const char *const mt8189_compat_cs35l41[] = { "cirrus,cs35l41", NULL };
++
+ static int mt8189_nau8825_soc_card_probe(struct mtk_soc_card_data *soc_card_data, bool legacy)
+ {
+ 	struct snd_soc_card *card = soc_card_data->card_data->card;
+@@ -1049,65 +1108,68 @@
+ 	dev_dbg(card->dev, "%s(), legacy: %d\n", __func__, legacy);
+ 
+ 	for_each_card_prelinks(card, i, dai_link) {
+-		if (strcmp(dai_link->name, "TDM_DPTX_BE") == 0) {
+-			if (dai_link->num_codecs &&
+-			    strcmp(dai_link->codecs->dai_name, "snd-soc-dummy-dai"))
++		if (mt8189_link_is(dai_link, "TDM_DPTX_BE")) {
++			if (!mt8189_codec_is_dummy(dai_link))
+ 				dai_link->init = mt8189_dptx_codec_init;
+-		} else if (strcmp(dai_link->name, "PCM_0_BE") == 0) {
+-			if (dai_link->num_codecs &&
+-			    strcmp(dai_link->codecs->dai_name, "snd-soc-dummy-dai"))
++		} else if (mt8189_link_is(dai_link, "PCM_0_BE")) {
++			if (!mt8189_codec_is_dummy(dai_link))
+ 				dai_link->init = mt8189_hdmi_codec_init;
+-		} else if (strcmp(dai_link->name, "I2SOUT0_BE") == 0 ||
+-			   strcmp(dai_link->name, "I2SIN0_BE") == 0) {
+-			if (!strcmp(dai_link->codecs->dai_name, NAU8825_CODEC_DAI)) {
++		} else if (mt8189_link_is(dai_link, "I2SOUT0_BE") ||
++			   mt8189_link_is(dai_link, "I2SIN0_BE")) {
++			if (mt8189_codec_is(dai_link, NAU8825_CODEC_DAI, mt8189_compat_nau8825)) {
+ 				dai_link->ops = &mt8189_nau8825_ops;
+ 				if (!init_nau8825) {
+ 					dai_link->init = mt8189_headset_codec_init;
+ 					dai_link->exit = mt8189_headset_codec_exit;
+ 					init_nau8825 = true;
+ 				}
+-			} else if (!strcmp(dai_link->codecs->dai_name, RT5682S_CODEC_DAI)) {
++			} else if (mt8189_codec_is(dai_link, RT5682S_CODEC_DAI,
++						   mt8189_compat_rt5682s)) {
+ 				dai_link->ops = &mt8189_headset_i2s_ops;
+ 				if (!init_rt5682s) {
+ 					dai_link->init = mt8189_headset_codec_init;
+ 					dai_link->exit = mt8189_headset_codec_exit;
+ 					init_rt5682s = true;
+ 				}
+-			} else if (!strcmp(dai_link->codecs->dai_name, RT5650_CODEC_DAI)) {
++			} else if (mt8189_codec_is(dai_link, RT5650_CODEC_DAI,
++						   mt8189_compat_rt5650)) {
++				/* Tarkin: realtek,rt5650 at i2c-2 0x1a, no hp-detect GPIO. */
+ 				dai_link->ops = &mt8189_headset_i2s_ops;
+ 				if (!init_rt5650) {
+ 					dai_link->init = mt8189_headset_codec_init;
+ 					dai_link->exit = mt8189_headset_codec_exit;
+ 					init_rt5650 = true;
+ 				}
+-			} else if (!strcmp(dai_link->codecs->dai_name, RT5682I_CODEC_DAI)) {
++			} else if (mt8189_codec_is(dai_link, RT5682I_CODEC_DAI,
++						   mt8189_compat_rt5682i)) {
+ 				dai_link->ops = &mt8189_headset_i2s_ops;
+ 				if (!init_rt5682i) {
+ 					dai_link->init = mt8189_headset_codec_init;
+ 					dai_link->exit = mt8189_headset_codec_exit;
+ 					init_rt5682i = true;
+ 				}
+-			} else if (!strcmp(dai_link->codecs->dai_name, ES8326_CODEC_DAI)) {
++			} else if (mt8189_codec_is(dai_link, ES8326_CODEC_DAI,
++						   mt8189_compat_es8326)) {
+ 				dai_link->ops = &mt8189_es8326_ops;
+ 				if (!init_es8326) {
+ 					dai_link->init = mt8189_headset_codec_init;
+ 					dai_link->exit = mt8189_headset_codec_exit;
+ 					init_es8326 = true;
+ 				}
+-			} else {
+-				if (strcmp(dai_link->codecs->dai_name, "snd-soc-dummy-dai")) {
+-					if (!init_dumb) {
+-						dai_link->init = mt8189_dumb_amp_init;
+-						init_dumb = true;
+-					}
++			} else if (!mt8189_codec_is_dummy(dai_link)) {
++				if (!init_dumb) {
++					dai_link->init = mt8189_dumb_amp_init;
++					init_dumb = true;
+ 				}
+ 			}
+-		} else if (strcmp(dai_link->name, "I2SOUT1_BE") == 0) {
+-			if (!strcmp(dai_link->codecs->dai_name, CS35L41_CODEC_DAI)) {
++		} else if (mt8189_link_is(dai_link, "I2SOUT1_BE")) {
++			if (mt8189_codec_is(dai_link, CS35L41_CODEC_DAI,
++					    mt8189_compat_cs35l41)) {
+ 				dai_link->ops = &mt8189_cs35l41_i2s_ops;
+ 				card->num_configs = ARRAY_SIZE(mt8189_cs35l41_codec_conf);
+ 				card->codec_conf = mt8189_cs35l41_codec_conf;
+ 			}
++			/* Tarkin: no I2SOUT1 codec in DT; leave dummy + ETDMOUT_SPK_PIN. */
+ 		}
+ 	}
+ 

@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "distributions": {
+    "ubuntu": {"name": "Ubuntu 24.04 LTS GNOME", "usage": "Bureau et multimédia"},
+    "debian": {"name": "Debian 13 minimal", "usage": "Serveur et hébergement"},
+    "nixos": {"name": "NixOS 26.05 minimal", "usage": "Configuration déclarative"}
+  }
+}

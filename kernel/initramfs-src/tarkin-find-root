@@ -1,0 +1,6 @@
+#!/bin/sh
+# Print the /dev node of the USB Debian root partition (PARTUUID), USB-only.
+# Same guards as tarkin-find-data: never accepts mmcblk*/nvme*/non-USB.
+set -eu
+if [ -f /bin/tarkin-lib.sh ]; then . /bin/tarkin-lib.sh; else . "$(dirname "$0")/tarkin-lib.sh"; fi
+exec tarkin-find-data "$ROOT_PARTUUID"

@@ -1,0 +1,29 @@
+#!/bin/sh
+# eMMC install mode only (tarkin.media=emmc): print the /dev node of the root
+# partition whose PARTUUID is $ROOT_PARTUUID (from tarkin.root=) on the
+# built-in eMMC user area. Reads the GPT read-only; never mounts or writes.
+# Refuses USB/other disks, mmcblk*boot*, rpmb, and partition 1/2 of the image
+# layout (kernel / data) so a wrong PARTUUID cannot mount the wrong thing.
+set -eu
+if [ -f /bin/tarkin-lib.sh ]; then . /bin/tarkin-lib.sh; else . "$(dirname "$0")/tarkin-lib.sh"; fi
+[ "$TARKIN_MEDIA" = emmc ] || { echo "tarkin-find-emmc-root: pas en mode eMMC" >&2; exit 1; }
+want=$(printf '%s' "${1:-$ROOT_PARTUUID}" | tr 'A-Z' 'a-z')
+for d in "$SYSFS"/class/block/mmcblk[0-9]; do
+	[ -e "$d" ] || continue
+	disk=$(basename "$d")
+	is_internal_emmc_blk "$disk" || { echo "refuse $disk: pas une eMMC interne" >&2; continue; }
+	[ -b "/dev/$disk" ] || continue
+	while read -r pno uuid lab; do
+		[ -n "$pno" ] || continue
+		[ "$(printf '%s' "$uuid" | tr 'A-Z' 'a-z')" = "$want" ] || continue
+		p=${disk}p$pno
+		is_internal_emmc_blk "$p" || continue
+		[ -b "/dev/$p" ] || continue
+		printf '%s\n' "/dev/$p"
+		exit 0
+	done <<GPT
+$(tarkin-gpt-list "/dev/$disk" 2>/dev/null || true)
+GPT
+done
+echo "introuvable: aucune partition eMMC avec PARTUUID=$want" >&2
+exit 1

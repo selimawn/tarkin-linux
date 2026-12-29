@@ -1,0 +1,56 @@
+From: Tarkin Linux <bot@git.selimawn.me>
+Date: Sat, 14 Nov 2026 00:05:00 +0100
+Subject: [PATCH] ASoC: mediatek: mt8189: ETDM bit length is the sample width,
+ not the slot width
+
+mtk_dai_i2s_config() programs two fields of ETDM_{IN,OUT}x_CON0:
+REG_WORD_LENGTH (slot size, get_etdm_wlen(): 16 or 32 from the physical
+width) and REG_BIT_LENGTH (number of valid data bits - 1,
+get_etdm_lrck_width()). get_etdm_lrck_width() also used
+snd_pcm_format_physical_width(), so S24_LE was programmed as 32 valid
+bits in a 32-bit slot, while the memif feeds the interconnect 24-bit HD
+data for S24_LE (mtk_memif_set_format(): hd_audio = 1).
+
+The ETDM block is the same IP as on MT8188/MT8195 (CON0 BIT_LEN at
+bits 15:11, WORD_LEN at 20:16). Their drivers program
+BIT_LEN = params_width() - 1 and WORD_LEN = 16/32 (mt8188-dai-etdm.c
+mtk_dai_etdm_configure(), mt8195-dai-etdm.c ETDM_CON0_BIT_LEN()).
+
+Observed on Tarkin (MT8189 + RT5650 on I2SOUT0/I2SIN0), with 0009
+applied so the codec PLL matches the 64fs BCLK: S16_LE plays correctly,
+S24_LE (PipeWire's format) is inaudible, codec registers consistent
+(I2S1 DL = 24, PLL for 64fs). Use the sample width for BIT_LENGTH, like
+MT8188/MT8195. S16_LE (15) and S32_LE (31) are unchanged; only formats
+whose width differs from their physical width (S24_LE, S20_LE) change.
+mainline and chromeos-6.6 HEAD mt8189-dai-i2s.c still use the physical
+width.
+---
+ sound/soc/mediatek/mt8189/mt8189-dai-i2s.c | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+--- a/sound/soc/mediatek/mt8189/mt8189-dai-i2s.c
++++ b/sound/soc/mediatek/mt8189/mt8189-dai-i2s.c
+@@ -161,11 +161,19 @@
+ 
+ static unsigned int get_etdm_lrck_width(snd_pcm_format_t format)
+ {
+-	if (snd_pcm_format_physical_width(format) <= 1)
++	/*
++	 * REG_BIT_LENGTH is the number of valid data bits minus one, not the
++	 * slot size (that is REG_WORD_LENGTH, see get_etdm_wlen()).  Use the
++	 * sample width: S24_LE carries 24 valid bits in a 32-bit slot.  With
++	 * the physical width an S24_LE stream (24-bit HD data from the memif)
++	 * is declared as 32 valid bits and comes out inaudible.  Same rule as
++	 * the MT8188/MT8195 ETDM, which program bit_width - 1.
++	 */
++	if (snd_pcm_format_width(format) <= 1)
+ 		return 0;
+ 
+ 	/* The valid data bit number should be large than 7 due to hardware limitation. */
+-	return snd_pcm_format_physical_width(format) - 1;
++	return snd_pcm_format_width(format) - 1;
+ }
+ 
+ static unsigned int get_etdm_rate(unsigned int rate)
+-- 
+2.47.3

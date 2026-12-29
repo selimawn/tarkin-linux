@@ -1,0 +1,34 @@
+From: Tarkin Linux <bot@git.selimawn.me>
+Date: Tue, 17 Nov 2026 20:26:00 +0100
+Subject: [PATCH] pinctrl: mediatek: do not log expected sparse DRV_ADV field
+ misses
+
+On MT8189, PINCTRL_PIN_REG_DRV_ADV (field 22) only exists on I2C and special
+pads (pins 51-68 and 180-181 in mt8189_pin_drv_adv_range[]). Ordinary pins
+only implement the regular DRV field, yet pinctrl-paris queries adv_drive_set
+for every muxed pin and handles -ENOTSUPP cleanly.
+
+Drop the per-pin dev_dbg("Not support field %d for pin = %d (%s)") in
+mtk_hw_pin_field_lookup() so dynamic debug or pinconf walks do not flood the
+kernel log with expected -ENOTSUPP misses.
+
+--- a/drivers/pinctrl/mediatek/pinctrl-mtk-common-v2.c
++++ b/drivers/pinctrl/mediatek/pinctrl-mtk-common-v2.c
+@@ -104,11 +104,13 @@
+ 			start = check + 1;
+ 	}
+ 
+-	if (!found) {
+-		dev_dbg(hw->dev, "Not support field %d for pin = %d (%s)\n",
+-			field, desc->number, desc->name);
++	if (!found)
++		/*
++		 * Sparse field tables are normal on MediaTek SoCs (e.g. DRV_ADV
++		 * on MT8189 only covers pins 51-68 and 180-181); callers handle
++		 * -ENOTSUPP.
++		 */
+ 		return -ENOTSUPP;
+-	}
+ 
+ 	c = rc->range + check;
+ 

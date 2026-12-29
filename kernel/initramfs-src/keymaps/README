@@ -1,0 +1,4 @@
+fr.bmap: AZERTY fr (latin-1/15, pas de touches mortes) pour busybox loadkmap.
+Format: magic 7 octets 'bkeymap' + flags[256] + tables uint16le.
+Généré depuis defkeymap.c_shipped (US) + remaps AZERTY (voir gen_fr_bmap.py).
+fr-nrkeys256.bmap: même map avec NR_KEYS=256 si loadkmap a été bâti contre des headers récents.

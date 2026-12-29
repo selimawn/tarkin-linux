@@ -1,0 +1,12 @@
+[Unit]
+Description=Tarkin conservative ALSA defaults (UCM or alsactl fallback)
+After=sound.target alsa-restore.service
+ConditionPathExists=/proc/asound/cards
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tarkin-alsa-defaults
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

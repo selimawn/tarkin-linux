@@ -1,0 +1,96 @@
+#!/bin/sh
+# Print the /dev node of the USB data partition identified by PARTUUID.
+# Never accepts mmcblk* / nvme* / non-USB devices, even if the PARTUUID matches.
+# TARKIN_SYSFS can point at a fake sysfs for tests. No mounts, no writes.
+# This kernel's uevent has PARTNAME but not PARTUUID (see block/partitions/core.c
+# part_uevent). When PARTUUID is absent, GPT is parsed read-only, and only on
+# disks already accepted as USB via sysfs. mmcblk* is never opened.
+set -eu
+if [ -f /bin/tarkin-lib.sh ]; then . /bin/tarkin-lib.sh; else . "$(dirname "$0")/tarkin-lib.sh"; fi
+if [ -n "${1:-}" ]; then
+	want=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+else
+	want=$(printf '%s' "$DATA_PARTUUID" | tr 'A-Z' 'a-z')
+fi
+found=""
+reason=""
+
+part_devname() {
+	# $1 disk name (sda), $2 part number (2) -> sda2
+	case "$1" in
+		*[0-9]) printf '%s\n' "$1p$2" ;;
+		*) printf '%s\n' "$1$2" ;;
+	esac
+}
+
+for ue in "$SYSFS"/class/block/*/uevent; do
+	[ -f "$ue" ] || continue
+	name=$(basename "$(dirname "$ue")")
+	partuuid=""
+	devname=""
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+			PARTUUID=*) partuuid=$(printf '%s' "${line#PARTUUID=}" | tr 'A-Z' 'a-z') ;;
+			DEVNAME=*) devname=${line#DEVNAME=} ;;
+		esac
+	done < "$ue"
+	[ "$partuuid" = "$want" ] || continue
+	[ -n "$devname" ] || devname=$name
+	if is_forbidden_blkname "$name" || is_forbidden_blkname "$devname"; then
+		reason="$reason\nrefuse $devname: nom de périphérique interne/interdit"
+		continue
+	fi
+	if ! is_usb_blk "$name"; then
+		path=$(blk_syspath "$name" || echo "?")
+		reason="$reason\nrefuse $devname: pas un périphérique USB (sysfs $path)"
+		continue
+	fi
+	if [ -z "$found" ]; then found=$devname; fi
+done
+
+# Fallback: parse GPT on USB disks only (never on mmcblk/nvme).
+if [ -z "$found" ] && command -v tarkin-gpt-list >/dev/null 2>&1; then
+	for ue in "$SYSFS"/class/block/*/uevent; do
+		[ -f "$ue" ] || continue
+		name=$(basename "$(dirname "$ue")")
+		# skip partition nodes; we want the whole disk
+		[ -f "$SYSFS/class/block/$name/partition" ] && continue
+		devname=""
+		while IFS= read -r line || [ -n "$line" ]; do
+			case "$line" in
+				DEVNAME=*) devname=${line#DEVNAME=} ;;
+			esac
+		done < "$ue"
+		[ -n "$devname" ] || devname=$name
+		if is_forbidden_blkname "$name" || is_forbidden_blkname "$devname"; then
+			continue
+		fi
+		if ! is_usb_blk "$name"; then
+			continue
+		fi
+		node="/dev/$devname"
+		# Host fake-sysfs tests have no /dev node; skip the fallback there.
+		[ -b "$node" ] || [ -f "$node" ] || continue
+		while read -r pno uuid lab; do
+			[ -n "$pno" ] || continue
+			uuid=$(printf '%s' "$uuid" | tr 'A-Z' 'a-z')
+			[ "$uuid" = "$want" ] || continue
+			pdev=$(part_devname "$devname" "$pno")
+			if is_forbidden_blkname "$pdev"; then
+				reason="$reason\nrefuse $pdev: nom de périphérique interne/interdit"
+				continue
+			fi
+			if [ -z "$found" ]; then found=$pdev; fi
+		done <<GPT
+$(tarkin-gpt-list "$node" 2>/dev/null || true)
+GPT
+	done
+fi
+
+[ -n "$reason" ] && printf '%b\n' "$reason" >&2
+if [ -n "$found" ]; then
+	printf '%s\n' "/dev/$found"
+	exit 0
+fi
+printf '%s\n' "introuvable: aucune partition USB avec PARTUUID=$want" >&2
+exit 1

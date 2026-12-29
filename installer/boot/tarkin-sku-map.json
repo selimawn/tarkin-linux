@@ -1,0 +1,298 @@
+{
+ "source": "Official ChromeOS recovery image chromeos_16836.30.0_skywalker_recovery_stable-channel_SkywalkerMPKeys-v15.bin (ChromeOS 156.0.8078.77, hwidmatch ^TARKIN-FUTR.*), partition KERN-A, FIT /configurations; only Tarkin configs extracted. Public SKU IDs/compatibles of the board model, not device-specific data.",
+ "recovery_zip_url": "https://dl.google.com/dl/edgedl/chromeos/recovery/chromeos_16836.30.0_skywalker_recovery_stable-channel_SkywalkerMPKeys-v15.bin.zip",
+ "recovery_zip_sha1_from_recovery2.json": "3ce245661668d807a92add0f47fee60d849f0174",
+ "configs": [
+  {
+   "description": "Google Tarkin sku 4096/4105/4110/4111",
+   "compatible": [
+    "google,tarkin-sku4096",
+    "google,tarkin-sku4105",
+    "google,tarkin-sku4110",
+    "google,tarkin-sku4111"
+   ],
+   "fdt": [
+    "mt8189-skywalker-tarkin.dtb",
+    "mt8189-skywalker-tarkin-touchscreen.dtbo",
+    "mt8189-skywalker-tarkin-kb-cm1406-backlight.dtbo"
+   ]
+  },
+  {
+   "description": "Google Tarkin sku 4097/4098/4099/4100/4102/4109",
+   "compatible": [
+    "google,tarkin-sku4097",
+    "google,tarkin-sku4098",
+    "google,tarkin-sku4099",
+    "google,tarkin-sku4100",
+    "google,tarkin-sku4102",
+    "google,tarkin-sku4109"
+   ],
+   "fdt": [
+    "mt8189-skywalker-tarkin.dtb",
+    "mt8189-skywalker-tarkin-kb-cm1406.dtbo"
+   ]
+  },
+  {
+   "description": "Google Tarkin sku 4101/4103/4104/4106",
+   "compatible": [
+    "google,tarkin-sku4101",
+    "google,tarkin-sku4103",
+    "google,tarkin-sku4104",
+    "google,tarkin-sku4106"
+   ],
+   "fdt": [
+    "mt8189-skywalker-tarkin.dtb",
+    "mt8189-skywalker-tarkin-kb-cm1406-backlight.dtbo"
+   ]
+  },
+  {
+   "description": "Google Tarkin sku 4107/4108/4112/4113",
+   "compatible": [
+    "google,tarkin-sku4107",
+    "google,tarkin-sku4108",
+    "google,tarkin-sku4112",
+    "google,tarkin-sku4113"
+   ],
+   "fdt": [
+    "mt8189-skywalker-tarkin.dtb",
+    "mt8189-skywalker-tarkin-touchscreen.dtbo",
+    "mt8189-skywalker-tarkin-kb-cm1406.dtbo"
+   ]
+  },
+  {
+   "description": "Google Tarkin sku 4352/4361/4366/4367",
+   "compatible": [
+    "google,tarkin-sku4352",
+    "google,tarkin-sku4361",
+    "google,tarkin-sku4366",
+    "google,tarkin-sku4367"
+   ],
+   "fdt": [
+    "mt8189-skywalker-tarkin.dtb",
+    "mt8189-skywalker-tarkin-touchscreen.dtbo",
+    "mt8189-skywalker-tarkin-kb-cm1406-backlight.dtbo",
+    "mt8189-skywalker-tarkin-ca-kb-cm1406-backlight.dtbo"
+   ]
+  },
+  {
+   "description": "Google Tarkin sku 4353/4355/4358/4365",
+   "compatible": [
+    "google,tarkin-sku4353",
+    "google,tarkin-sku4355",
+    "google,tarkin-sku4358",
+    "google,tarkin-sku4365"
+   ],
+   "fdt": [
+    "mt8189-skywalker-tarkin.dtb",
+    "mt8189-skywalker-tarkin-kb-cm1406.dtbo",
+    "mt8189-skywalker-tarkin-ca-kb-cm1406.dtbo"
+   ]
+  },
+  {
+   "description": "Google Tarkin sku 4357/4359/4360/4362",
+   "compatible": [
+    "google,tarkin-sku4357",
+    "google,tarkin-sku4359",
+    "google,tarkin-sku4360",
+    "google,tarkin-sku4362"
+   ],
+   "fdt": [
+    "mt8189-skywalker-tarkin.dtb",
+    "mt8189-skywalker-tarkin-kb-cm1406-backlight.dtbo",
+    "mt8189-skywalker-tarkin-ca-kb-cm1406-backlight.dtbo"
+   ]
+  },
+  {
+   "description": "Google Tarkin sku 4363/4364/4368/4369",
+   "compatible": [
+    "google,tarkin-sku4363",
+    "google,tarkin-sku4364",
+    "google,tarkin-sku4368",
+    "google,tarkin-sku4369"
+   ],
+   "fdt": [
+    "mt8189-skywalker-tarkin.dtb",
+    "mt8189-skywalker-tarkin-touchscreen.dtbo",
+    "mt8189-skywalker-tarkin-kb-cm1406.dtbo",
+    "mt8189-skywalker-tarkin-ca-kb-cm1406.dtbo"
+   ]
+  },
+  {
+   "description": "Google Tarkin sku 8192/8196/8203/8204",
+   "compatible": [
+    "google,tarkin-sku8192",
+    "google,tarkin-sku8196",
+    "google,tarkin-sku8203",
+    "google,tarkin-sku8204"
+   ],
+   "fdt": [
+    "mt8189-skywalker-tarkin.dtb",
+    "mt8189-skywalker-tarkin-touchscreen.dtbo",
+    "mt8189-skywalker-tarkin-kb-cm1405-backlight.dtbo"
+   ]
+  },
+  {
+   "description": "Google Tarkin sku 8193/8195/8197/8198",
+   "compatible": [
+    "google,tarkin-sku8193",
+    "google,tarkin-sku8195",
+    "google,tarkin-sku8197",
+    "google,tarkin-sku8198"
+   ],
+   "fdt": [
+    "mt8189-skywalker-tarkin.dtb",
+    "mt8189-skywalker-tarkin-kb-cm1405-backlight.dtbo"
+   ]
+  },
+  {
+   "description": "Google Tarkin sku 8194/8201/8202/8207",
+   "compatible": [
+    "google,tarkin-sku8194",
+    "google,tarkin-sku8201",
+    "google,tarkin-sku8202",
+    "google,tarkin-sku8207"
+   ],
+   "fdt": [
+    "mt8189-skywalker-tarkin.dtb",
+    "mt8189-skywalker-tarkin-kb-cm1405.dtbo"
+   ]
+  },
+  {
+   "description": "Google Tarkin sku 8199/8200/8205/8206",
+   "compatible": [
+    "google,tarkin-sku8199",
+    "google,tarkin-sku8200",
+    "google,tarkin-sku8205",
+    "google,tarkin-sku8206"
+   ],
+   "fdt": [
+    "mt8189-skywalker-tarkin.dtb",
+    "mt8189-skywalker-tarkin-touchscreen.dtbo",
+    "mt8189-skywalker-tarkin-kb-cm1405.dtbo"
+   ]
+  },
+  {
+   "description": "Google Tarkin sku 8448/8452/8459/8460",
+   "compatible": [
+    "google,tarkin-sku8448",
+    "google,tarkin-sku8452",
+    "google,tarkin-sku8459",
+    "google,tarkin-sku8460"
+   ],
+   "fdt": [
+    "mt8189-skywalker-tarkin.dtb",
+    "mt8189-skywalker-tarkin-touchscreen.dtbo",
+    "mt8189-skywalker-tarkin-kb-cm1405-backlight.dtbo",
+    "mt8189-skywalker-tarkin-ca-kb-cm1405-backlight.dtbo"
+   ]
+  },
+  {
+   "description": "Google Tarkin sku 8449/8451/8453/8454",
+   "compatible": [
+    "google,tarkin-sku8449",
+    "google,tarkin-sku8451",
+    "google,tarkin-sku8453",
+    "google,tarkin-sku8454"
+   ],
+   "fdt": [
+    "mt8189-skywalker-tarkin.dtb",
+    "mt8189-skywalker-tarkin-kb-cm1405-backlight.dtbo",
+    "mt8189-skywalker-tarkin-ca-kb-cm1405-backlight.dtbo"
+   ]
+  },
+  {
+   "description": "Google Tarkin sku 8450/8457/8458/8463",
+   "compatible": [
+    "google,tarkin-sku8450",
+    "google,tarkin-sku8457",
+    "google,tarkin-sku8458",
+    "google,tarkin-sku8463"
+   ],
+   "fdt": [
+    "mt8189-skywalker-tarkin.dtb",
+    "mt8189-skywalker-tarkin-kb-cm1405.dtbo",
+    "mt8189-skywalker-tarkin-ca-kb-cm1405.dtbo"
+   ]
+  },
+  {
+   "description": "Google Tarkin sku 8455/8456/8461/8462",
+   "compatible": [
+    "google,tarkin-sku8455",
+    "google,tarkin-sku8456",
+    "google,tarkin-sku8461",
+    "google,tarkin-sku8462"
+   ],
+   "fdt": [
+    "mt8189-skywalker-tarkin.dtb",
+    "mt8189-skywalker-tarkin-touchscreen.dtbo",
+    "mt8189-skywalker-tarkin-kb-cm1405.dtbo",
+    "mt8189-skywalker-tarkin-ca-kb-cm1405.dtbo"
+   ]
+  },
+  {
+   "description": "Google Tarkin sku 12288/12289/12292/12295",
+   "compatible": [
+    "google,tarkin-sku12288",
+    "google,tarkin-sku12289",
+    "google,tarkin-sku12292",
+    "google,tarkin-sku12295"
+   ],
+   "fdt": [
+    "mt8189-skywalker-tarkin.dtb",
+    "mt8189-skywalker-tarkin-kb-cm1505-backlight.dtbo"
+   ]
+  },
+  {
+   "description": "Google Tarkin sku 12290/12291/12293/12294",
+   "compatible": [
+    "google,tarkin-sku12290",
+    "google,tarkin-sku12291",
+    "google,tarkin-sku12293",
+    "google,tarkin-sku12294"
+   ],
+   "fdt": [
+    "mt8189-skywalker-tarkin.dtb",
+    "mt8189-skywalker-tarkin-kb-cm1505.dtbo"
+   ]
+  },
+  {
+   "description": "Google Tarkin sku 12544/12545/12548/12551",
+   "compatible": [
+    "google,tarkin-sku12544",
+    "google,tarkin-sku12545",
+    "google,tarkin-sku12548",
+    "google,tarkin-sku12551"
+   ],
+   "fdt": [
+    "mt8189-skywalker-tarkin.dtb",
+    "mt8189-skywalker-tarkin-kb-cm1505-backlight.dtbo",
+    "mt8189-skywalker-tarkin-ca-kb-cm1505-backlight.dtbo"
+   ]
+  },
+  {
+   "description": "Google Tarkin sku 12546/12547/12549/12550",
+   "compatible": [
+    "google,tarkin-sku12546",
+    "google,tarkin-sku12547",
+    "google,tarkin-sku12549",
+    "google,tarkin-sku12550"
+   ],
+   "fdt": [
+    "mt8189-skywalker-tarkin.dtb",
+    "mt8189-skywalker-tarkin-kb-cm1505.dtbo",
+    "mt8189-skywalker-tarkin-ca-kb-cm1505.dtbo"
+   ]
+  },
+  {
+   "description": "Google Tarkin sku 2147483647",
+   "compatible": [
+    "google,tarkin-sku2147483647"
+   ],
+   "fdt": [
+    "mt8189-skywalker-tarkin.dtb",
+    "mt8189-skywalker-tarkin-touchscreen.dtbo",
+    "mt8189-skywalker-tarkin-kb-cm1505-backlight.dtbo"
+   ]
+  }
+ ]
+}

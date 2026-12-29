@@ -1,0 +1,81 @@
+From: Tarkin Linux <bot@git.selimawn.me>
+Date: Fri, 13 Nov 2026 23:55:00 +0100
+Subject: [PATCH] ASoC: mediatek: mt8189-nau8825: feed the RT5650 PLL the real
+ I2S BCLK
+
+On Tarkin (mt8189_rt5650) the RT5650 is clock consumer on I2S1 and its
+PLL1 is sourced from BCLK1 (RT5645_PLL1_S_BCLK1, patch 0004). 0004
+computed the PLL input with snd_soc_params_to_bclk(), i.e.
+rate * channels * snd_pcm_format_width(): 32fs for S16_LE but 48fs for
+S24_LE.
+
+The MT8189 ETDM/I2S engine does not emit 24-bit slots: mtk_dai_i2s_config()
+programs OUT_REG_WORD_LENGTH with get_etdm_wlen() and OUT_REG_BIT_LENGTH
+with get_etdm_lrck_width(), both derived from
+snd_pcm_format_physical_width(): 16-bit slots for formats <= 16 bits,
+32-bit slots otherwise. The real BCLK is therefore 64fs (3.072 MHz at
+48 kHz) for S24_LE and S32_LE.
+
+With S24_LE (PipeWire's default on this card) the PLL was programmed for
+a 2.304 MHz input while receiving 3.072 MHz, so SYSCLK came out 4/3 too
+fast (32.768 MHz instead of 24.576 MHz) and the speakers / headphones
+stayed silent although every DAPM path was powered. S16_LE worked only
+because 32fs happens to equal its sample width. Measured on Tarkin:
+aplay -D hw:0,0 -f S16_LE plays correctly, S24_LE (PipeWire) is silent.
+
+Compute BCLK from the slot width the AFE really drives (16 or 32, two
+I2S slots). This is the same rule the other MediaTek boards using a
+BCLK-sourced Realtek PLL rely on: mt8192-mt6359-rt1015-rt5682.c and
+mt8186-mt6366.c fix their I2S BE to S24_LE/S32_LE (32-bit slots on
+MTK I2S, get_i2s_wlen() in mt8192-dai-i2s.c) and feed the codec PLL
+rate * 64. chromeos-6.6 HEAD and mainline mt8189-nau8825.c still pass
+rate * 32 for every headset codec, so there is no upstream fix to
+backport; the S16 path is unchanged by this patch.
+
+Fixes: 0004-mt8189-nau8825-rt5650-audio-fix.patch
+---
+ sound/soc/mediatek/mt8189/mt8189-nau8825.c | 22 +++++++++++++++++++++-
+ 1 file changed, 21 insertions(+), 1 deletion(-)
+
+--- a/sound/soc/mediatek/mt8189/mt8189-nau8825.c
++++ b/sound/soc/mediatek/mt8189/mt8189-nau8825.c
+@@ -996,6 +996,12 @@
+ 	.startup = mt8189_common_i2s_startup,
+ };
+ 
++/* I2S slot width actually driven by the MT8189 ETDM engine for @format. */
++static unsigned int mt8189_i2s_slot_width(snd_pcm_format_t format)
++{
++	return snd_pcm_format_physical_width(format) <= 16 ? 16 : 32;
++}
++
+ static int mt8189_headset_i2s_hw_params(struct snd_pcm_substream *substream,
+ 					struct snd_pcm_hw_params *params)
+ {
+@@ -1016,9 +1022,23 @@
+ 	{
+ 		struct mtk_soc_card_data *soc_card_data = snd_soc_card_get_drvdata(card);
+ 		struct mtk_platform_card_data *card_data = soc_card_data->card_data;
+-		unsigned int bclk = snd_soc_params_to_bclk(params);
++		unsigned int bclk;
+ 
+ 		if (card_data->flags & RT5650_HS_PRESENT) {
++			/*
++			 * The RT5650 PLL is clocked from BCLK1, which the MT8189
++			 * ETDM/I2S engine generates.  The AFE packs every sample
++			 * into a 16-bit slot when the physical width is <= 16
++			 * and into a 32-bit slot otherwise (get_etdm_wlen() and
++			 * get_etdm_lrck_width() in mt8189-dai-i2s.c), so BCLK
++			 * is 32fs for S16_LE and 64fs for S24_LE/S32_LE.  Using
++			 * the sample width (snd_soc_params_to_bclk()) gives 48fs
++			 * for S24_LE: the PLL then runs 4/3 too fast and the
++			 * codec outputs silence.
++			 */
++			bclk = snd_soc_tdm_params_to_bclk(params,
++				mt8189_i2s_slot_width(params_format(params)),
++				2, 0);
+ 			ret = snd_soc_dai_set_tdm_slot(codec_dai, 0, 0, 0, 0);
+ 			if (ret) {
+ 				dev_err(card->dev, "failed to disable tdm slot\n");
+-- 
+2.47.3

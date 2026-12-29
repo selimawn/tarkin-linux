@@ -1,0 +1,5 @@
+Tarkin Linux · Debian minimal
+
+Réseau Wi-Fi : nmtui
+État du démarrage : sudo tarkin-boot status
+Guide : https://github.com/selimawn/tarkin-linux/tree/main/installer

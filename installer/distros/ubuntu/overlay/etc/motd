@@ -1,0 +1,13 @@
+
+  Tarkin — Ubuntu 24.04 LTS + GNOME (USB only)
+  --------------------------------------------
+  Session        : GNOME Wayland, autologin selim (mot de passe de dev)
+  Wi-Fi          : autoconnect (wlp1s0) ; sinon les Réglages ou nmtui
+  SSH            : ssh selim@tarkin.local
+  Navigateur     : Firefox (dépôt Mozilla APT, deb arm64 natif)
+  GPU            : Mesa Panfrost (OpenGL / GLES ; pas de Vulkan)
+  Audio          : PipeWire + UCM mt8189_rt5650
+  Arrêt          : poweroff (ou touche d'alimentation, appui court)
+  Ne jamais monter ni écrire /dev/mmcblk* (eMMC interne).
+  Pas de flashrom, pas d'écriture firmware.
+

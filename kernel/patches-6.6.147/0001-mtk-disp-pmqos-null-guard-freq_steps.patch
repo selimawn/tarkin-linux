@@ -1,0 +1,40 @@
+From 938562a5fc6fe2e7251786d8e32415cdcf19accf Mon Sep 17 00:00:00 2001
+From: Tarkin rebase <bot@git.selimawn.me>
+Date: Wed, 11 Nov 2026 19:52:50 +0000
+Subject: [PATCH] tarkin: 0001-mtk-disp-pmqos-null-guard-freq_steps.patch
+
+---
+ drivers/gpu/drm/mediatek/mtk_disp_pmqos.c | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_disp_pmqos.c b/drivers/gpu/drm/mediatek/mtk_disp_pmqos.c
+index 3b24232..acf120e 100644
+--- a/drivers/gpu/drm/mediatek/mtk_disp_pmqos.c
++++ b/drivers/gpu/drm/mediatek/mtk_disp_pmqos.c
+@@ -199,10 +199,22 @@ static void mtk_disp_pmqos_set_mmclk(struct device *dev, int crtc_id, int level,
+ void mtk_disp_pmqos_set_mmclk_by_pixclk(struct device *dev, int crtc_id, unsigned int pixclk,
+ 					const char *caller)
+ {
+-	struct mtk_disp_pmqos *priv = dev_get_drvdata(dev);
++	struct mtk_disp_pmqos *priv;
+ 	unsigned long freq = pixclk * 1000000;
+ 	int i;
+ 
++	/* freq_steps is only filled by mtk_disp_pmqos_mmdvfs_init(), which is
++	 * compiled out when CONFIG_MTK_DPC is disabled. probe() still sets
++	 * step_size=1, so the lookup below used to NULL-deref and panic on
++	 * Tarkin during drm_fbdev_generic_setup / fbcon takeover.
++	 * Without DPC, set_mmclk() is a no-op anyway; just return.
++	 */
++	if (!dev)
++		return;
++	priv = dev_get_drvdata(dev);
++	if (!priv || !priv->freq_steps || priv->step_size <= 0)
++		return;
++
+ 	if (freq > priv->freq_steps[priv->step_size - 1]) {
+ 		dev_dbg(dev, "%s:pixleclk (%lu) is to big for mmclk (%lu)\n",
+ 			caller, freq, priv->freq_steps[priv->step_size - 1]);
+-- 
+2.47.3
+

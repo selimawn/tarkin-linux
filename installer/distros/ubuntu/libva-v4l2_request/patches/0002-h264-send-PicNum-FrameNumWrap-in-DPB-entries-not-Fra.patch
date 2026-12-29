@@ -1,0 +1,70 @@
+From 2ac443a7e063a9bae7cafc1dbac60af43deac3f3 Mon Sep 17 00:00:00 2001
+From: Selim <selim@tarkin.local>
+Date: Sat, 14 Nov 2026 12:34:40 +0100
+Subject: [PATCH 2/3] h264: send PicNum (FrameNumWrap) in DPB entries, not
+ FrameNum
+
+v4l2_h264_dpb_entry.pic_num must be PicNum/LongTermPicNum (H.264
+8.2.4.1). VA-API only gives FrameNum (or LongTermFrameIdx) in frame_idx,
+and the driver copied it verbatim. Short-term references whose FrameNum
+is larger than the current frame_num belong to the previous cycle and
+must be wrapped (FrameNum - MaxFrameNum); field pictures use
+2 * FrameNumWrap + 1.
+
+mtk-vcodec hands pic_num to the firmware, which then built wrong
+reference lists after every frame_num wrap: on a 1080p High-profile
+x264 stream with B-pyramid, frames 20-29 and 54-59 were corrupted.
+With this change all test streams are bit-exact with software decode
+(600/600 frames at 1080p).
+---
+ src/codec_h264.c | 26 +++++++++++++++++++++++++-
+ 1 file changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/src/codec_h264.c b/src/codec_h264.c
+index 9c5459e..c8addf5 100644
+--- a/src/codec_h264.c
++++ b/src/codec_h264.c
+@@ -351,6 +351,30 @@ static void h264_fill_sps_pps(struct v4l2r_context *ctx,
+ 	pps->flags |= V4L2_H264_PPS_FLAG_SCALING_MATRIX_PRESENT;
+ }
+ 
++/*
++ * PicNum / LongTermPicNum (H.264 8.2.4.1) of a DPB entry, as required by the
++ * V4L2 uAPI. VA-API only gives FrameNum (short term) or LongTermFrameIdx
++ * (long term) in frame_idx; short-term frame numbers that are larger than the
++ * current one belong to the previous FrameNum cycle and must be wrapped.
++ * Drivers that hand pic_num to the firmware (mtk-vcodec) build wrong
++ * reference lists as soon as frame_num wraps otherwise.
++ */
++static unsigned int h264_pic_num(const VAPictureParameterBufferH264 *pic,
++				 const VAPictureH264 *ref)
++{
++	int max_frame_num = 1 << (pic->seq_fields.bits.log2_max_frame_num_minus4 + 4);
++	int num = ref->frame_idx;
++
++	if (!(ref->flags & VA_PICTURE_H264_LONG_TERM_REFERENCE) &&
++	    num > pic->frame_num)
++		num -= max_frame_num;
++
++	if (pic->pic_fields.bits.field_pic_flag)
++		num = 2 * num + 1;
++
++	return (unsigned int)num;
++}
++
+ static void h264_fill_dpb(struct v4l2r_context *ctx,
+ 			  const VAPictureParameterBufferH264 *pic)
+ {
+@@ -373,8 +397,8 @@ static void h264_fill_dpb(struct v4l2r_context *ctx,
+ 		entry = &decode->dpb[entries++];
+ 		entry->reference_ts = v4l2r_surface_timestamp(ctx->drv,
+ 							      ref->picture_id);
+-		entry->pic_num = ref->frame_idx;
+ 		entry->frame_num = ref->frame_idx;
++		entry->pic_num = h264_pic_num(pic, ref);
+ 		entry->flags = V4L2_H264_DPB_ENTRY_FLAG_VALID |
+ 			       V4L2_H264_DPB_ENTRY_FLAG_ACTIVE;
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,16 @@
+# Security (AppArmor + Ubuntu LSM stack) and diagnostic noise cleanup for Tarkin.
+# Merged after tarkin-diag.config + audio/gpu/bt fragments.
+#
+# 1. AppArmor + standard Ubuntu LSM stack (replaces the ChromeOS LSM list that
+#    named disabled selinux/chromiumos/loadpin/safesetid modules).
+CONFIG_SECURITY_APPARMOR=y
+# CONFIG_SECURITY_APPARMOR_DEBUG is not set
+CONFIG_SECURITY_YAMA=y
+CONFIG_SECURITY_LOCKDOWN_LSM=y
+CONFIG_LSM="landlock,lockdown,yama,integrity,apparmor,bpf"
+
+# 2. Drop verbose bring-up debug options that spammed dmesg and slowed boot.
+# CONFIG_DEBUG_PINCTRL is not set
+# CONFIG_DEBUG_GPIO is not set
+# CONFIG_REGULATOR_DEBUG is not set
+# CONFIG_FW_LOADER_DEBUG is not set

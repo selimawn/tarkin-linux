@@ -1,0 +1,11 @@
+[Google Chromebook Tarkin Touchpad]
+MatchUdevType=touchpad
+MatchName=*04F3:31C6*
+ModelChromebook=1
+AttrPressureRange=3:2
+AttrThumbPressureThreshold=45
+AttrPalmPressureThreshold=130
+
+[Google Chromebook Tarkin Keyboard]
+MatchName=*cros_ec*
+AttrKeyboardIntegration=internal

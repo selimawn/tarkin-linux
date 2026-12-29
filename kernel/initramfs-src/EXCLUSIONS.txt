@@ -1,0 +1,33 @@
+Données volontairement exclues de l'inventaire Tarkin
+====================================================
+
+Chemins jamais parcourus
+- /sys/firmware/vpd et tout nœud « vpd » de l'arbre matériel
+- /sys/class/tpm, /sys/class/tpmrm, /sys/devices/**/tpm*, /sys/kernel/debug/tpm
+- /dev/tpm*, /dev/tpmrm*
+- /dev/mmcblk*, /dev/nvme* (aucun lecture de contenu, aucun fsck, aucun montage)
+- /dev/disk/by-id (souvent un numéro de série)
+- /sys/kernel/tracing, /sys/kernel/debug/tracing
+- /etc/machine-id, /sys/class/dmi/id/*serial*, product_uuid
+
+Attributs / propriétés dont le nom est exclu (fichier non copié)
+- serial, serial_number, serial-number, serial_num, serialno, iSerial, uniq
+- unique_id, product_uuid, product_serial, board_serial, chassis_serial
+- machine_id, vm_generation_id
+- cid, csd, enhanced_cid (eMMC)
+- address, perm_addr, mac_address, local-mac-address et variantes (adresses MAC)
+- stable_device_secret / stable-device-secret
+- EVIOCGUNIQ (evread ne l'affiche jamais)
+
+Filtre de contenu (sanitize.awk) appliqué à dmesg et aux fichiers texte
+- Adresses MAC xx:xx:xx:xx:xx:xx ou xx-xx-xx-xx-xx-xx → REDACTED_MAC
+- SerialNumber: / SerialNumber= / iSerial: / iSerial= / serial: 0x… → REDACTED_SERIAL
+- cid: <hex> → REDACTED_CID
+- stable_device_secret… → REDACTED_SECRET
+- Jeton TPM suivi d'un long hex → TPM REDACTED
+
+Ce qui est conservé (non identifiant de machine)
+- compatible, model, sku-id, board-id, fw-config, ram-code
+- identifiants de vente USB (idVendor/idProduct), adresses I2C (ex. 0x15)
+- le PARTUUID fixe de la partition de données de *cette* image
+- la configuration du noyau (/proc/config.gz)

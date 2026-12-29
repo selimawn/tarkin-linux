@@ -1,0 +1,5 @@
+# Tarkin : ignorer l'eMMC interne (pas d'auto-montage udisks, pas d'usage desktop).
+# Ne change pas le noyau ; empêche seulement les outils d'espace utilisateur
+# de monter automatiquement /dev/mmcblk*.
+KERNEL=="mmcblk*", ENV{UDISKS_IGNORE}="1", ENV{UDISKS_AUTO}="0", ENV{UDISKS_PRESENTATION_HIDE}="1"
+KERNEL=="mmcblk*p*", ENV{UDISKS_IGNORE}="1", ENV{UDISKS_AUTO}="0", ENV{UDISKS_PRESENTATION_HIDE}="1"

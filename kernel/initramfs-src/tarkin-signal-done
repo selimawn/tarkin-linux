@@ -1,0 +1,39 @@
+#!/bin/sh
+# Visible non-graphical done signal: blink the EC keyboard backlight if sysfs
+# exposes it. This only writes the LED brightness attribute (runtime), never
+# EC flash, VPD, or mmcblk. Safe to call when no LED exists (no-op).
+set -u
+blink() {
+	dev=$1
+	max=1
+	[ -r "$dev/max_brightness" ] && max=$(cat "$dev/max_brightness" 2>/dev/null || echo 1)
+	[ -n "$max" ] && [ "$max" -gt 0 ] 2>/dev/null || max=1
+	old=0
+	[ -r "$dev/brightness" ] && old=$(cat "$dev/brightness" 2>/dev/null || echo 0)
+	i=0
+	while [ "$i" -lt 5 ]; do
+		printf '%s\n' "$max" > "$dev/brightness" 2>/dev/null || return 1
+		sleep 1
+		printf '0\n' > "$dev/brightness" 2>/dev/null || return 1
+		sleep 1
+		i=$((i + 1))
+	done
+	# restore previous level if it was numeric
+	printf '%s\n' "$old" > "$dev/brightness" 2>/dev/null || true
+	return 0
+}
+found=0
+for d in /sys/class/leds/*kbd* /sys/class/leds/*KBD* /sys/class/chromeos/*/kbd_backlight; do
+	[ -e "$d/brightness" ] || continue
+	# skip anything that looks like a firmware-update node
+	case "$d" in *flash*|*fwupd*|*update*) continue ;; esac
+	if blink "$d"; then
+		echo "tarkin-signal-done: clignotement LED clavier via $d (5 cycles)"
+		found=1
+		break
+	fi
+done
+if [ "$found" -eq 0 ]; then
+	echo "tarkin-signal-done: pas de LED clavier sysfs; attendez le delai fixe (~2 min) avant de retirer la cle"
+fi
+exit 0

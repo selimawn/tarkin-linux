@@ -1,0 +1,657 @@
+From 616131b8ad2deb23c117849cf19e8a2e17ced908 Mon Sep 17 00:00:00 2001
+From: Selim <selim@tarkin.local>
+Date: Sat, 14 Nov 2026 12:34:40 +0100
+Subject: [PATCH 3/3] MediaTek MM21 support (CPU untiling), 2-object NV12
+ export, VP9 profile 2 probe
+
+MediaTek stateless decoders (mtk-vcodec-dec, e.g. MT8189) only produce
+MM21: NV12 in 16x32 luma / 16x16 chroma tiles, two memory planes. No
+GPU or display block on these SoCs can sample it, so:
+
+- mm21.c: NEON (with C fallback) MM21 -> linear NV12 untiler, reading
+  the source sequentially. About 6-7 ms per 1080p frame from the
+  uncached decoder buffer on a Cortex-A78.
+- convert.c: when the CAPTURE format is MM21 and no hardware converter
+  exists, set up a CPU "converter": surfaces get linear NV12 backing
+  with the decoder's pitch, and kick untiles between DMA_BUF_SYNC
+  start/end on both buffers.
+- surface.c: allocate the linear backing even when the decoder cannot
+  hand out NV12 itself (MM21 storage relabelled NV12 when the plane
+  sizes fit), and reuse a backing only if it really fits.
+- driver.c: MM21 format entry (exported as linear NV12).
+- surface.c: VA_EXPORT_SURFACE_SEPARATE_LAYERS also for NV12/P010
+  spread over two buffer objects (R8 + GR88 layers). Firefox asks for
+  separate layers and failed EGL import with one 2-plane NV12 layer.
+- driver.c: probe VP9 profile 2 like HEVC Main10: set a 10-bit VP9
+  frame header and require a 10-bit CAPTURE format we can export.
+  mtk-vcodec offers only MT2T for 10-bit, so VAProfileVP9Profile2 is no
+  longer advertised there and clients fall back to software instead of
+  failing every frame.
+
+Tested on MT8189 with ffmpeg -hwaccel vaapi (H.264 and VP9 1080p
+bit-exact) and Firefox 160 (zero-copy EGL import of every frame).
+---
+ src/convert.c      | 118 ++++++++++++++++++++++++++++++++++++++++++++-
+ src/driver.c       | 109 +++++++++++++++++++++++++++++++++++++++++
+ src/meson.build    |   1 +
+ src/mm21.c         | 105 ++++++++++++++++++++++++++++++++++++++++
+ src/surface.c      |  83 +++++++++++++++++++++++++------
+ src/v4l2_request.h |  10 ++++
+ 6 files changed, 409 insertions(+), 17 deletions(-)
+ create mode 100644 src/mm21.c
+
+diff --git a/src/convert.c b/src/convert.c
+index c117126..9d486b3 100644
+--- a/src/convert.c
++++ b/src/convert.c
+@@ -30,6 +30,7 @@
+ #include <sys/ioctl.h>
+ #include <unistd.h>
+ 
++#include <linux/dma-buf.h>
+ #include <linux/videodev2.h>
+ 
+ #include "v4l2_request.h"
+@@ -42,6 +43,55 @@
+ #define V4L2R_VPP_MIN_DIM 34
+ #define V4L2R_VPP_MAX_DIM 8192
+ 
++/*
++ * Software chain for MM21 (MediaTek decoders without an MDP3 untiler, e.g.
++ * MT8189): the destination is linear NV12 with the decoder's pitch, as two
++ * planes (luma, then CbCr at half its size), filled on the CPU by
++ * convert_kick_sw() as soon as each decode completes.
++ */
++static VAStatus convert_setup_sw(struct v4l2r_context *ctx)
++{
++	struct v4l2r_convert *conv;
++	struct v4l2_pix_format_mplane *pix_mp;
++	uint32_t width = v4l2r_format_width(&ctx->capture_format);
++	uint32_t height = v4l2r_format_height(&ctx->capture_format);
++	uint32_t pitch = v4l2r_format_bytesperline(&ctx->capture_format);
++
++	if (!V4L2_TYPE_IS_MULTIPLANAR(ctx->capture_format.type) ||
++	    pitch % 16 || pitch < width || height % 32)
++		return VA_STATUS_ERROR_OPERATION_FAILED;
++
++	conv = calloc(1, sizeof(*conv));
++	if (!conv)
++		return VA_STATUS_ERROR_ALLOCATION_FAILED;
++
++	conv->fd = -1;
++	conv->sw = true;
++	conv->output_format = ctx->capture_format;
++	conv->capture_format = (struct v4l2_format) {
++		.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
++	};
++	pix_mp = &conv->capture_format.fmt.pix_mp;
++	pix_mp->pixelformat = V4L2_PIX_FMT_NV12M;
++	pix_mp->width = width;
++	pix_mp->height = height;
++	pix_mp->num_planes = 2;
++	pix_mp->plane_fmt[0].bytesperline = pitch;
++	pix_mp->plane_fmt[0].sizeimage = pitch * height;
++	pix_mp->plane_fmt[1].bytesperline = pitch;
++	pix_mp->plane_fmt[1].sizeimage = pitch * height / 2;
++
++	for (unsigned int i = 0; i < V4L2R_CONVERT_SLOTS; i++)
++		conv->jobs[i].capture_index = -1;
++
++	ctx->conv = conv;
++
++	v4l2r_log("untiling MM21 to NV12 on the CPU (%ux%u, pitch %u)\n",
++		  width, height, pitch);
++
++	return VA_STATUS_SUCCESS;
++}
++
+ VAStatus v4l2r_convert_setup(struct v4l2r_context *ctx)
+ {
+ 	struct v4l2r_driver *drv = ctx->drv;
+@@ -52,8 +102,13 @@ VAStatus v4l2r_convert_setup(struct v4l2r_context *ctx)
+ 	uint32_t width = v4l2r_format_width(&ctx->capture_format);
+ 	uint32_t height = v4l2r_format_height(&ctx->capture_format);
+ 
+-	if (!v4l2r_converter_supports(drv, src_pixelformat))
++	if (!v4l2r_converter_supports(drv, src_pixelformat)) {
++#if defined(V4L2_PIX_FMT_MM21)
++		if (src_pixelformat == V4L2_PIX_FMT_MM21)
++			return convert_setup_sw(ctx);
++#endif
+ 		return VA_STATUS_ERROR_OPERATION_FAILED;
++	}
+ 
+ 	/* Importing into the converter needs a single memory plane. */
+ 	if (v4l2r_format_num_planes(&ctx->capture_format) != 1)
+@@ -167,7 +222,8 @@ void v4l2r_convert_destroy(struct v4l2r_context *ctx)
+ 
+ 	/* Closing the fd tears down the m2m context including any queued
+ 	 * jobs; importer-side dma-buf references are dropped with it. */
+-	close(conv->fd);
++	if (conv->fd >= 0)
++		close(conv->fd);
+ 	free(conv);
+ 	ctx->conv = NULL;
+ }
+@@ -239,6 +295,59 @@ static int convert_reap(struct v4l2r_context *ctx, bool wait)
+ 	return reaped;
+ }
+ 
++static void dmabuf_sync(const struct v4l2r_frame_view *view, uint64_t flags)
++{
++	for (unsigned int i = 0; i < view->nb_planes; i++) {
++		struct dma_buf_sync sync = { .flags = flags };
++
++		if (view->dmabuf_fd[i] >= 0)
++			ioctl(view->dmabuf_fd[i], DMA_BUF_IOCTL_SYNC, &sync);
++	}
++}
++
++/* Untile a finished MM21 decode into the surface's NV12 backing. Runs
++ * synchronously, so the surface never has a conversion pending. */
++static void convert_kick_sw(struct v4l2r_context *ctx,
++			    struct v4l2r_surface *surface, int capture_index)
++{
++	struct v4l2r_convert *conv = ctx->conv;
++	const struct v4l2_pix_format_mplane *dst_fmt =
++		&conv->capture_format.fmt.pix_mp;
++	struct v4l2r_frame_view src, dst;
++	const uint8_t *src_c;
++	uint8_t *dst_c;
++	uint64_t t0;
++
++	if (surface->capture_index != capture_index ||
++	    v4l2r_surface_convert_backing(ctx->drv, surface) != VA_STATUS_SUCCESS ||
++	    v4l2r_surface_view(ctx->drv, surface, true, &dst) != VA_STATUS_SUCCESS ||
++	    v4l2r_surface_capture_view(surface, true, &src) != VA_STATUS_SUCCESS) {
++		v4l2r_log("no NV12 backing or mapping for MM21 untiling, "
++			  "output will be wrong\n");
++		conv->failed = true;
++		return;
++	}
++
++	src_c = src.nb_planes > 1 ? src.map[1] :
++		(const uint8_t *)src.map[0] + (size_t)src.pitch * src.height;
++	dst_c = dst.nb_planes > 1 ? dst.map[1] :
++		(uint8_t *)dst.map[0] + (size_t)dst.pitch * dst_fmt->height;
++
++	dmabuf_sync(&src, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
++	dmabuf_sync(&dst, DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
++	t0 = v4l2r_now_ns();
++	if (v4l2r_mm21_to_nv12(dst.map[0], dst_c, dst.pitch, src.map[0], src_c,
++			       src.pitch, dst_fmt->width, dst_fmt->height) < 0) {
++		v4l2r_log("unsupported MM21 layout %ux%u pitch %u\n",
++			  dst_fmt->width, dst_fmt->height, src.pitch);
++		conv->failed = true;
++	}
++	v4l2r_trace("MM21 untile (surface 0x%08x buf #%d): %.2f ms\n",
++		    surface->id, capture_index, (v4l2r_now_ns() - t0) / 1e6);
++	dmabuf_sync(&dst, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
++	dmabuf_sync(&src, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
++}
++
+ void v4l2r_convert_kick(struct v4l2r_context *ctx, int capture_index)
+ {
+ 	struct v4l2r_convert *conv = ctx->conv;
+@@ -258,6 +367,11 @@ void v4l2r_convert_kick(struct v4l2r_context *ctx, int capture_index)
+ 	if (!surface)
+ 		return;
+ 
++	if (conv->sw) {
++		convert_kick_sw(ctx, surface, capture_index);
++		return;
++	}
++
+ 	convert_reap(ctx, false);
+ 
+ 	/* All slots busy: wait one out. */
+diff --git a/src/driver.c b/src/driver.c
+index 1f93497..324702f 100644
+--- a/src/driver.c
++++ b/src/driver.c
+@@ -142,6 +142,11 @@ static const struct v4l2r_format_info format_infos[] = {
+ 	{ V4L2_PIX_FMT_NV12_32L32, DRM_FORMAT_NV12, DRM_FORMAT_MOD_ALLWINNER_TILED,
+ 	  0, VA_RT_FORMAT_YUV420, 8, false },
+ #endif
++#if defined(V4L2_PIX_FMT_MM21)
++	/* MediaTek 16x32 tiled NV12; untiled on the CPU (mm21.c). */
++	{ V4L2_PIX_FMT_MM21, DRM_FORMAT_NV12, DRM_FORMAT_MOD_LINEAR,
++	  0, VA_RT_FORMAT_YUV420, 8, false },
++#endif
+ #if defined(V4L2_PIX_FMT_NV15) && defined(DRM_FORMAT_NV15)
+ 	{ V4L2_PIX_FMT_NV15, DRM_FORMAT_NV15, DRM_FORMAT_MOD_LINEAR,
+ 	  0, VA_RT_FORMAT_YUV420_10, 10, false },
+@@ -307,6 +312,87 @@ static bool video_device_probe_hevc_10bit(int fd, uint32_t output_type)
+ #endif
+ }
+ 
++/*
++ * Whether some CAPTURE format the device offers after a 10-bit header is one
++ * this driver can export (directly or through the CPU untiling path).
++ */
++static bool video_device_has_10bit_capture(int fd, uint32_t output_type)
++{
++	struct v4l2_fmtdesc fmtdesc = {
++		.type = V4L2_TYPE_IS_MULTIPLANAR(output_type) ?
++			V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE :
++			V4L2_BUF_TYPE_VIDEO_CAPTURE,
++	};
++
++	while (ioctl(fd, VIDIOC_ENUM_FMT, &fmtdesc) >= 0) {
++		const struct v4l2r_format_info *info =
++			v4l2r_format_by_pixelformat(fmtdesc.pixelformat);
++
++		if (info && info->bit_depth == 10)
++			return true;
++		fmtdesc.index++;
++	}
++
++	return false;
++}
++
++/*
++ * Same idea as the HEVC probe for VP9 profile 2: set a 10-bit VP9 frame header
++ * on the VP9 coded format, then require a 10-bit CAPTURE format we can use.
++ * Decoders that only expose vendor-tiled 10-bit layouts this driver cannot
++ * convert (MediaTek MT2T) must not advertise VAProfileVP9Profile2, otherwise
++ * clients pick VA-API and then fail every frame.
++ */
++static bool video_device_probe_vp9_10bit(int fd, uint32_t output_type)
++{
++#if HAVE_V4L2_CTRL_VP9
++	bool mplane = V4L2_TYPE_IS_MULTIPLANAR(output_type);
++	struct v4l2_format format = { .type = output_type };
++	struct v4l2_ctrl_vp9_frame frame = {
++		.flags = V4L2_VP9_FRAME_FLAG_SHOW_FRAME |
++			 V4L2_VP9_FRAME_FLAG_X_SUBSAMPLING |
++			 V4L2_VP9_FRAME_FLAG_Y_SUBSAMPLING,
++		.frame_width_minus_1 = 1919,
++		.frame_height_minus_1 = 1079,
++		.render_width_minus_1 = 1919,
++		.render_height_minus_1 = 1079,
++		.bit_depth = 10,
++		.profile = 2,
++	};
++	struct v4l2_ext_control control = {
++		.id = V4L2_CID_STATELESS_VP9_FRAME,
++		.ptr = &frame,
++		.size = sizeof(frame),
++	};
++	struct v4l2_ext_controls controls = {
++		.count = 1,
++		.controls = &control,
++	};
++
++	if (mplane) {
++		format.fmt.pix_mp.width = 1920;
++		format.fmt.pix_mp.height = 1088;
++		format.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_VP9_FRAME;
++		format.fmt.pix_mp.num_planes = 1;
++	} else {
++		format.fmt.pix.width = 1920;
++		format.fmt.pix.height = 1088;
++		format.fmt.pix.pixelformat = V4L2_PIX_FMT_VP9_FRAME;
++	}
++
++	if (ioctl(fd, VIDIOC_S_FMT, &format) < 0)
++		return false;
++	if (ioctl(fd, VIDIOC_S_EXT_CTRLS, &controls) < 0)
++		return false;
++
++	return video_device_has_10bit_capture(fd, output_type);
++#else
++	(void)fd;
++	(void)output_type;
++	return false;
++#endif
++}
++
+ static bool video_device_is_request_decoder(const char *path,
+ 					    struct v4l2r_decoder *decoder)
+ {
+@@ -366,6 +452,15 @@ static bool video_device_is_request_decoder(const char *path,
+ 		}
+ 	}
+ 
++	decoder->vp9_10bit = false;
++	for (unsigned int i = 0; i < decoder->nb_pixelformats; i++) {
++		if (decoder->pixelformats[i] == V4L2_PIX_FMT_VP9_FRAME) {
++			decoder->vp9_10bit =
++				video_device_probe_vp9_10bit(fd, output_type);
++			break;
++		}
++	}
++
+ 	close(fd);
+ 	return decoder->nb_pixelformats > 0;
+ 
+@@ -606,6 +701,17 @@ static bool driver_supports_hevc_10bit(struct v4l2r_driver *drv)
+ 	return false;
+ }
+ 
++/* Whether some decoder can decode 10-bit VP9 into a usable format. */
++static bool driver_supports_vp9_10bit(struct v4l2r_driver *drv)
++{
++	for (unsigned int i = 0; i < drv->nb_decoders; i++) {
++		if (drv->decoders[i].vp9_10bit)
++			return true;
++	}
++
++	return false;
++}
++
+ /*
+  * Whether a decode profile is usable: some decoder must accept the codec's
+  * coded format, and for 10-bit profiles the hardware must actually support the
+@@ -622,6 +728,9 @@ static bool driver_supports_profile(struct v4l2r_driver *drv, VAProfile profile)
+ 	if (profile == VAProfileHEVCMain10 && !driver_supports_hevc_10bit(drv))
+ 		return false;
+ 
++	if (profile == VAProfileVP9Profile2 && !driver_supports_vp9_10bit(drv))
++		return false;
++
+ 	return true;
+ }
+ 
+diff --git a/src/meson.build b/src/meson.build
+index 6034a33..cd52153 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -3,6 +3,7 @@ sources = [
+   'handles.c',
+   'context.c',
+   'convert.c',
++  'mm21.c',
+   'decode.c',
+   'surface.c',
+   'buffer.c',
+diff --git a/src/mm21.c b/src/mm21.c
+new file mode 100644
+index 0000000..8d1e9b2
+--- /dev/null
++++ b/src/mm21.c
+@@ -0,0 +1,105 @@
++/*
++ * Software MM21 -> NV12 detiler.
++ *
++ * MediaTek stateless decoders (mtk-vcodec-dec) only produce MM21: the luma
++ * plane is stored in 16x32 tiles and the interleaved CbCr plane in 16x16
++ * tiles, tiles in row-major order, the 16-byte rows of a tile contiguous.
++ * SoCs such as MT8189 have no MDP3 to untile in hardware and nothing
++ * downstream (GPU, display, VA-API clients) imports MM21, so decoded
++ * frames are untiled into linear NV12 surface backing on the CPU.
++ *
++ * Copyright (C) 2026 Tarkin Linux
++ *
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++#include <stdint.h>
++#include <string.h>
++
++#if defined(__aarch64__) || defined(__ARM_NEON)
++#include <arm_neon.h>
++#endif
++
++#include "v4l2_request.h"
++
++#define MM21_TILE_W		16
++#define MM21_LUMA_TILE_H	32
++#define MM21_CHROMA_TILE_H	16
++
++/*
++ * Untile one plane. Source tiles are read in storage order (a whole tile
++ * row band at a time, four tiles side by side) so the decoder buffer, often
++ * an uncached mapping, is streamed sequentially, and each destination row
++ * receives 64 contiguous bytes per step.
++ */
++static void mm21_untile_plane(uint8_t *dst, uint32_t dst_pitch,
++			      const uint8_t *src, uint32_t src_pitch,
++			      uint32_t width, uint32_t height,
++			      unsigned int tile_h)
++{
++	const unsigned int tiles_x = src_pitch / MM21_TILE_W;
++	const size_t tile_size = (size_t)MM21_TILE_W * tile_h;
++	const unsigned int copy_tiles = (width + MM21_TILE_W - 1) / MM21_TILE_W;
++
++	for (uint32_t y0 = 0; y0 < height; y0 += tile_h) {
++		const uint8_t *band = src + (size_t)(y0 / tile_h) * tiles_x * tile_size;
++		unsigned int rows = height - y0 < tile_h ? height - y0 : tile_h;
++		unsigned int tx = 0;
++
++		for (; tx + 4 <= copy_tiles; tx += 4) {
++			const uint8_t *t = band + tx * tile_size;
++			uint8_t *d = dst + (size_t)y0 * dst_pitch + tx * MM21_TILE_W;
++
++			for (unsigned int r = 0; r < rows; r++) {
++#if defined(__aarch64__) || defined(__ARM_NEON)
++				uint8x16_t a = vld1q_u8(t + r * MM21_TILE_W);
++				uint8x16_t b = vld1q_u8(t + tile_size + r * MM21_TILE_W);
++				uint8x16_t c = vld1q_u8(t + 2 * tile_size + r * MM21_TILE_W);
++				uint8x16_t e = vld1q_u8(t + 3 * tile_size + r * MM21_TILE_W);
++
++				vst1q_u8(d, a);
++				vst1q_u8(d + 16, b);
++				vst1q_u8(d + 32, c);
++				vst1q_u8(d + 48, e);
++#else
++				for (unsigned int k = 0; k < 4; k++)
++					memcpy(d + k * MM21_TILE_W,
++					       t + k * tile_size + r * MM21_TILE_W,
++					       MM21_TILE_W);
++#endif
++				d += dst_pitch;
++			}
++		}
++
++		for (; tx < copy_tiles; tx++) {
++			const uint8_t *t = band + tx * tile_size;
++			uint8_t *d = dst + (size_t)y0 * dst_pitch + tx * MM21_TILE_W;
++
++			for (unsigned int r = 0; r < rows; r++) {
++				memcpy(d, t + r * MM21_TILE_W, MM21_TILE_W);
++				d += dst_pitch;
++			}
++		}
++	}
++}
++
++/*
++ * Untile a whole MM21 frame. src_y/src_c are the luma and chroma planes of
++ * the decoder buffer (pitch = bytesperline, plane heights aligned to the
++ * tile height by the driver), dst_y/dst_c the NV12 planes. width/height are
++ * the coded size of the CAPTURE format.
++ */
++int v4l2r_mm21_to_nv12(uint8_t *dst_y, uint8_t *dst_c, uint32_t dst_pitch,
++		       const uint8_t *src_y, const uint8_t *src_c,
++		       uint32_t src_pitch, uint32_t width, uint32_t height)
++{
++	if (src_pitch % MM21_TILE_W || dst_pitch < width || src_pitch < width ||
++	    height % MM21_LUMA_TILE_H)
++		return -1;
++
++	mm21_untile_plane(dst_y, dst_pitch, src_y, src_pitch, width, height,
++			  MM21_LUMA_TILE_H);
++	mm21_untile_plane(dst_c, dst_pitch, src_c, src_pitch, width, height / 2,
++			  MM21_CHROMA_TILE_H);
++	return 0;
++}
+diff --git a/src/surface.c b/src/surface.c
+index f7fe03d..9e31c1a 100644
+--- a/src/surface.c
++++ b/src/surface.c
+@@ -284,10 +284,10 @@ void v4l2r_surface_free_backing(struct v4l2r_surface *surface)
+  * a throwaway file descriptor. Each open of a mem2mem device is its own
+  * instance, and the exported dma-bufs keep the memory alive after close.
+  */
+-static VAStatus backing_alloc(struct v4l2r_driver *drv,
+-			      struct v4l2r_surface *surface,
+-			      uint32_t width, uint32_t height,
+-			      uint32_t pixelformat)
++static VAStatus backing_alloc_as(struct v4l2r_driver *drv,
++				 struct v4l2r_surface *surface,
++				 uint32_t width, uint32_t height,
++				 uint32_t pixelformat)
+ {
+ 	struct v4l2r_surface_backing *backing;
+ 
+@@ -445,6 +445,43 @@ next:
+ 	return VA_STATUS_ERROR_OPERATION_FAILED;
+ }
+ 
++static VAStatus backing_alloc(struct v4l2r_driver *drv,
++			      struct v4l2r_surface *surface,
++			      uint32_t width, uint32_t height,
++			      uint32_t pixelformat)
++{
++	VAStatus status;
++
++	status = backing_alloc_as(drv, surface, width, height, pixelformat);
++#if defined(V4L2_PIX_FMT_MM21)
++	/*
++	 * Decoders that only produce MM21 (MediaTek) cannot hand out NV12
++	 * buffers. Their MM21 CAPTURE buffers have the plane geometry of
++	 * linear NV12 at the same pitch (luma pitch * height, CbCr half of
++	 * it), so use one as plain storage for NV12 written by the CPU
++	 * untiler.
++	 */
++	if (status != VA_STATUS_SUCCESS && pixelformat == V4L2_PIX_FMT_NV12 &&
++	    backing_alloc_as(drv, surface, width, height,
++			     V4L2_PIX_FMT_MM21) == VA_STATUS_SUCCESS) {
++		struct v4l2r_surface_backing *backing = surface->backing;
++		size_t luma = (size_t)backing->pitch * backing->height;
++		bool fits = backing->nb_planes == 2 ?
++			    backing->plane_size[0] >= luma &&
++			    backing->plane_size[1] >= luma / 2 :
++			    backing->plane_size[0] >= luma + luma / 2;
++
++		if (fits) {
++			backing->pixelformat = V4L2_PIX_FMT_NV12;
++			status = VA_STATUS_SUCCESS;
++		} else {
++			v4l2r_surface_free_backing(surface);
++		}
++	}
++#endif
++	return status;
++}
++
+ /* Backing for a bare (unbound) surface, sized like the surface itself. */
+ static VAStatus backing_alloc_default(struct v4l2r_driver *drv,
+ 				      struct v4l2r_surface *surface)
+@@ -463,6 +500,24 @@ static VAStatus backing_alloc_default(struct v4l2r_driver *drv,
+ 			     pixelformat);
+ }
+ 
++/* Whether backing holds NV12 in the converter's destination layout: one
++ * plane (hardware converter) or two (software MM21 untiler). */
++static bool backing_fits(const struct v4l2r_surface_backing *backing,
++			 const struct v4l2_pix_format_mplane *pix_mp)
++{
++	if (backing->pixelformat != V4L2_PIX_FMT_NV12 ||
++	    backing->nb_planes != pix_mp->num_planes ||
++	    backing->pitch != pix_mp->plane_fmt[0].bytesperline)
++		return false;
++
++	for (unsigned int i = 0; i < pix_mp->num_planes; i++) {
++		if (backing->plane_size[i] < pix_mp->plane_fmt[i].sizeimage)
++			return false;
++	}
++
++	return true;
++}
++
+ /*
+  * Backing used as the destination of the format converter: NV12 with the
+  * exact layout of the converter's CAPTURE format. Kept (not replaced by
+@@ -482,11 +537,7 @@ VAStatus v4l2r_surface_convert_backing(struct v4l2r_driver *drv,
+ 
+ 	/* Backing left over from pre-decode probing may have the wrong
+ 	 * size; replace it. */
+-	if (surface->backing &&
+-	    (surface->backing->pixelformat != V4L2_PIX_FMT_NV12 ||
+-	     surface->backing->nb_planes != 1 ||
+-	     surface->backing->pitch != pix_mp->plane_fmt[0].bytesperline ||
+-	     surface->backing->plane_size[0] < pix_mp->plane_fmt[0].sizeimage))
++	if (surface->backing && !backing_fits(surface->backing, pix_mp))
+ 		v4l2r_surface_free_backing(surface);
+ 
+ 	if (surface->backing)
+@@ -497,9 +548,7 @@ VAStatus v4l2r_surface_convert_backing(struct v4l2r_driver *drv,
+ 	if (status != VA_STATUS_SUCCESS)
+ 		return status;
+ 
+-	if (surface->backing->nb_planes != 1 ||
+-	    surface->backing->pitch != pix_mp->plane_fmt[0].bytesperline ||
+-	    surface->backing->plane_size[0] < pix_mp->plane_fmt[0].sizeimage) {
++	if (!backing_fits(surface->backing, pix_mp)) {
+ 		v4l2r_log("conversion backing layout mismatch (pitch %u vs %u)\n",
+ 			  surface->backing->pitch,
+ 			  pix_mp->plane_fmt[0].bytesperline);
+@@ -723,12 +772,16 @@ static VAStatus fill_prime_descriptor(const struct v4l2r_frame_view *view,
+ 	}
+ #endif
+ 
++	/* Separate R8/GR88 layers, as requested by Firefox and others. Planes
++	 * may live in one buffer object or in two (multi-planar CAPTURE
++	 * formats such as the MM21 untiling path). */
+ 	if ((flags & VA_EXPORT_SURFACE_SEPARATE_LAYERS) && two_planes &&
+-	    view->nb_planes == 1 &&
++	    view->nb_planes <= 2 &&
+ 	    (info->drm_format == DRM_FORMAT_NV12 ||
+ 	     info->drm_format == DRM_FORMAT_P010) &&
+ 	    modifier == DRM_FORMAT_MOD_LINEAR) {
+ 		bool p010 = info->drm_format == DRM_FORMAT_P010;
++		bool split = view->nb_planes == 2;
+ 
+ 		desc->num_layers = 2;
+ 		desc->layers[0].drm_format = p010 ? DRM_FORMAT_R16 : DRM_FORMAT_R8;
+@@ -738,8 +791,8 @@ static VAStatus fill_prime_descriptor(const struct v4l2r_frame_view *view,
+ 		desc->layers[0].pitch[0] = pitch;
+ 		desc->layers[1].drm_format = p010 ? DRM_FORMAT_GR1616 : DRM_FORMAT_GR88;
+ 		desc->layers[1].num_planes = 1;
+-		desc->layers[1].object_index[0] = 0;
+-		desc->layers[1].offset[0] = offset1;
++		desc->layers[1].object_index[0] = split ? 1 : 0;
++		desc->layers[1].offset[0] = split ? 0 : offset1;
+ 		desc->layers[1].pitch[0] = pitch1;
+ 
+ 		return VA_STATUS_SUCCESS;
+diff --git a/src/v4l2_request.h b/src/v4l2_request.h
+index 80ca83e..b3f035f 100644
+--- a/src/v4l2_request.h
++++ b/src/v4l2_request.h
+@@ -98,6 +98,7 @@ struct v4l2r_decoder {
+ 	 * device can do 10-bit (e.g. Allwinner A64 lacks it), and the kernel only
+ 	 * rejects it at decode time, so probe it up front and gate Main10. */
+ 	bool hevc_10bit;
++	bool vp9_10bit;
+ };
+ 
+ /*
+@@ -335,6 +336,9 @@ struct v4l2r_convert {
+ 		struct v4l2r_surface *surface;	/* destination surface */
+ 	} jobs[V4L2R_CONVERT_SLOTS];
+ 	bool failed;			/* chain broke (layout/queue error), disabled */
++	/* Software chain (fd == -1): MM21 untiled on the CPU into the
++	 * surface backing, synchronously when the decode completes. */
++	bool sw;
+ };
+ 
+ /*
+@@ -549,6 +553,12 @@ VAStatus v4l2r_context_bind_surface(struct v4l2r_context *ctx,
+ /* Return a destroyed surface's CAPTURE buffer to the orphan free list. */
+ void v4l2r_context_release_capture(struct v4l2r_context *ctx, int index);
+ 
++/* --- software MM21 untiling (mm21.c) --- */
++
++int v4l2r_mm21_to_nv12(uint8_t *dst_y, uint8_t *dst_c, uint32_t dst_pitch,
++		       const uint8_t *src_y, const uint8_t *src_c,
++		       uint32_t src_pitch, uint32_t width, uint32_t height);
++
+ /* --- format converter chain (convert.c) --- */
+ 
+ /* Whether a usable format converter exists, probing the device nodes on
+-- 
+2.43.0
+

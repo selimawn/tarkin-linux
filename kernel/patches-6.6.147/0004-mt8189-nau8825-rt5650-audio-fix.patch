@@ -1,0 +1,144 @@
+From 49ac245ae6f134a1bae538dc1d34a2024b815f4a Mon Sep 17 00:00:00 2001
+From: Tarkin rebase <bot@git.selimawn.me>
+Date: Wed, 11 Nov 2026 19:52:50 +0000
+Subject: [PATCH] tarkin: 0004-mt8189-nau8825-rt5650-audio-fix.patch
+
+---
+ sound/soc/mediatek/mt8189/mt8189-nau8825.c | 94 ++++++++++++++++++----
+ 1 file changed, 77 insertions(+), 17 deletions(-)
+
+diff --git a/sound/soc/mediatek/mt8189/mt8189-nau8825.c b/sound/soc/mediatek/mt8189/mt8189-nau8825.c
+index a8471db..15875e9 100644
+--- a/sound/soc/mediatek/mt8189/mt8189-nau8825.c
++++ b/sound/soc/mediatek/mt8189/mt8189-nau8825.c
+@@ -24,6 +24,7 @@
+ #include "../../codecs/nau8825.h"
+ #include "../../codecs/rt5682s.h"
+ #include "../../codecs/rt5682.h"
++#include "../../codecs/rt5645.h"
+ 
+ #define NAU8825_HS_PRESENT	BIT(0)
+ #define RT5682S_HS_PRESENT	BIT(1)
+@@ -106,12 +107,34 @@ static const struct snd_soc_dapm_widget mt8189_dumb_spk_widgets[] = {
+ static const struct snd_soc_dapm_widget mt8189_nau8825_widgets[] = {
+ 	SND_SOC_DAPM_HP("Headphone Jack", NULL),
+ 	SND_SOC_DAPM_MIC("Headset Mic", NULL),
++	SND_SOC_DAPM_SPK("Ext Spk", NULL),
++	SND_SOC_DAPM_MIC("Front Mic", NULL),
+ 	SND_SOC_DAPM_SINK("DP"),
+ };
+ 
+ static const struct snd_kcontrol_new mt8189_nau8825_controls[] = {
+ 	SOC_DAPM_PIN_SWITCH("Headphone Jack"),
+ 	SOC_DAPM_PIN_SWITCH("Headset Mic"),
++	SOC_DAPM_PIN_SWITCH("Ext Spk"),
++	SOC_DAPM_PIN_SWITCH("Front Mic"),
++};
++
++static const struct snd_soc_dapm_route mt8189_rt5650_routes[] = {
++	{"Headphone Jack", NULL, "HPOL"},
++	{"Headphone Jack", NULL, "HPOR"},
++	{"Ext Spk", NULL, "SPOL"},
++	{"Ext Spk", NULL, "SPOR"},
++	{"IN1P", NULL, "Headset Mic"},
++	{"IN1N", NULL, "Headset Mic"},
++	{"DMIC L1", NULL, "Front Mic"},
++	{"DMIC R1", NULL, "Front Mic"},
++};
++
++/* Ext Spk is inverted so speakers mute when the headphone jack is reported. */
++static struct snd_soc_jack_pin mt8189_rt5650_jack_pins[] = {
++	{ .pin = "Headphone Jack", .mask = SND_JACK_HEADPHONE },
++	{ .pin = "Headset Mic",    .mask = SND_JACK_MICROPHONE },
++	{ .pin = "Ext Spk",        .mask = SND_JACK_HEADPHONE, .invert = 1 },
+ };
+ 
+ /*
+@@ -876,13 +899,31 @@ static int mt8189_headset_codec_init(struct snd_soc_pcm_runtime *rtd)
+ 		return ret;
+ 	}
+ 
+-	ret = snd_soc_card_jack_new_pins(rtd->card, "Headset Jack",
+-					 SND_JACK_HEADSET | SND_JACK_BTN_0 |
+-					 SND_JACK_BTN_1 | SND_JACK_BTN_2 |
+-					 SND_JACK_BTN_3,
+-					 jack,
+-					 nau8825_jack_pins,
+-					 ARRAY_SIZE(nau8825_jack_pins));
++	if (card_data->flags & RT5650_HS_PRESENT) {
++		ret = snd_soc_dapm_add_routes(&card->dapm, mt8189_rt5650_routes,
++					      ARRAY_SIZE(mt8189_rt5650_routes));
++		if (ret)
++			dev_warn(rtd->dev, "rt5650 routes add ret %d\n", ret);
++		/* Speakers + internal DMIC on by default; HP pin follows jack. */
++		snd_soc_dapm_enable_pin(&card->dapm, "Ext Spk");
++		snd_soc_dapm_enable_pin(&card->dapm, "Front Mic");
++		snd_soc_dapm_sync(&card->dapm);
++		ret = snd_soc_card_jack_new_pins(rtd->card, "Headset Jack",
++						 SND_JACK_HEADSET | SND_JACK_BTN_0 |
++						 SND_JACK_BTN_1 | SND_JACK_BTN_2 |
++						 SND_JACK_BTN_3,
++						 jack,
++						 mt8189_rt5650_jack_pins,
++						 ARRAY_SIZE(mt8189_rt5650_jack_pins));
++	} else {
++		ret = snd_soc_card_jack_new_pins(rtd->card, "Headset Jack",
++						 SND_JACK_HEADSET | SND_JACK_BTN_0 |
++						 SND_JACK_BTN_1 | SND_JACK_BTN_2 |
++						 SND_JACK_BTN_3,
++						 jack,
++						 nau8825_jack_pins,
++						 ARRAY_SIZE(nau8825_jack_pins));
++	}
+ 	if (ret) {
+ 		dev_err(rtd->dev, "Headset Jack creation failed: %d\n", ret);
+ 		return ret;
+@@ -972,16 +1013,35 @@ static int mt8189_headset_i2s_hw_params(struct snd_pcm_substream *substream,
+ 		return bitwidth;
+ 	}
+ 
+-	ret = snd_soc_dai_set_tdm_slot(codec_dai, 0x00, 0x0, 0x2, bitwidth);
+-	if (ret) {
+-		dev_err(card->dev, "failed to set tdm slot\n");
+-		return ret;
+-	}
+-
+-	ret = snd_soc_dai_set_pll(codec_dai, 0, 1, rate * 32, rate * 512);
+-	if (ret) {
+-		dev_err(card->dev, "failed to set pll\n");
+-		return ret;
++	{
++		struct mtk_soc_card_data *soc_card_data = snd_soc_card_get_drvdata(card);
++		struct mtk_platform_card_data *card_data = soc_card_data->card_data;
++		unsigned int bclk = snd_soc_params_to_bclk(params);
++
++		if (card_data->flags & RT5650_HS_PRESENT) {
++			ret = snd_soc_dai_set_tdm_slot(codec_dai, 0, 0, 0, 0);
++			if (ret) {
++				dev_err(card->dev, "failed to disable tdm slot\n");
++				return ret;
++			}
++			ret = snd_soc_dai_set_pll(codec_dai, 0, RT5645_PLL1_S_BCLK1,
++						  bclk, rate * 512);
++			if (ret) {
++				dev_err(card->dev, "failed to set rt5650 pll (bclk=%u)\n", bclk);
++				return ret;
++			}
++		} else {
++			ret = snd_soc_dai_set_tdm_slot(codec_dai, 0x00, 0x0, 0x2, bitwidth);
++			if (ret) {
++				dev_err(card->dev, "failed to set tdm slot\n");
++				return ret;
++			}
++			ret = snd_soc_dai_set_pll(codec_dai, 0, 1, rate * 32, rate * 512);
++			if (ret) {
++				dev_err(card->dev, "failed to set pll\n");
++				return ret;
++			}
++		}
+ 	}
+ 
+ 	ret = snd_soc_dai_set_sysclk(codec_dai, 1, rate * 512, SND_SOC_CLOCK_IN);
+-- 
+2.47.3
+

@@ -1,0 +1,48 @@
+#!/bin/sh
+# Apply conservative RT5650 mixer defaults if UCM did not already
+# configure the card. Prefer `alsactl restore` of the shipped state;
+# fall back to a short amixer list. Never raise volumes above the
+# conservative defaults (Speaker 23, Headphone 20, DAC1 87, Class-D 4).
+set -eu
+CARD=mt8189_rt5650
+STATE=/usr/share/alsa/tarkin/asound.state
+
+# If UCM HiFi is already active, do nothing.
+if command -v alsaucm >/dev/null 2>&1; then
+	if alsaucm -c "$CARD" get _verb 2>/dev/null | grep -q HiFi; then
+		exit 0
+	fi
+	# Try to enable UCM first (best path).
+	if alsaucm -c "$CARD" set _verb HiFi 2>/dev/null; then
+		alsaucm -c "$CARD" set _enadev Speaker 2>/dev/null || true
+		exit 0
+	fi
+fi
+
+if [ -f "$STATE" ] && command -v alsactl >/dev/null 2>&1; then
+	alsactl -f "$STATE" restore "$CARD" 2>/dev/null && exit 0
+fi
+
+# Last resort: named amixer controls (ignore missing ones).
+on() { amixer -c "$CARD" -q sset "$1" on 2>/dev/null || true; }
+vol() { amixer -c "$CARD" -q sset "$1" "$2" 2>/dev/null || true; }
+on 'I2SOUT0_CH1 DL0_CH1'
+on 'I2SOUT0_CH2 DL0_CH2'
+on 'DAC1 MIXL DAC1 Switch'
+on 'DAC1 MIXR DAC1 Switch'
+on 'Stereo DAC MIXL DAC L1 Switch'
+on 'Stereo DAC MIXR DAC R1 Switch'
+on 'DAC MIXL Sto DAC Mix L Switch'
+on 'DAC MIXR Sto DAC Mix R Switch'
+on 'SPK MIXL DAC L1 Switch'
+on 'SPK MIXR DAC R1 Switch'
+on 'SPKVOL L Switch'
+on 'SPKVOL R Switch'
+on 'SPOL MIX SPKVOL L Switch'
+on 'SPOR MIX SPKVOL R Switch'
+on 'Speaker Channel Switch'
+on 'Ext Spk Switch'
+vol 'DAC1 Playback Volume' 87
+vol 'Speaker Playback Volume' 23
+vol 'Speaker ClassD Playback Volume' 4
+vol 'Headphone Playback Volume' 20

@@ -1,0 +1,53 @@
+#!/bin/sh
+# Incremental sanitized dmesg on the already-mounted USB data partition.
+# Starts immediately so a later kernel/user oops still leaves a trace.
+# Writes only FAT-safe short names under /mnt/data/inventory/.
+set -u
+if [ -f /bin/tarkin-lib.sh ]; then . /bin/tarkin-lib.sh; else . "$(dirname "$0")/tarkin-lib.sh"; fi
+AWK=/bin/sanitize.awk
+[ -f "$AWK" ] || AWK="$(dirname "$0")/sanitize.awk"
+MNT=${1:-$DATA_MOUNT}
+if [ ! -d "$MNT" ] || ! grep -q " $MNT " /proc/mounts 2>/dev/null; then
+	echo "tarkin-early-log: $MNT non montée, aucune écriture"
+	exit 1
+fi
+srcdev=$(awk -v m="$MNT" '$2==m {print $1; exit}' /proc/mounts)
+case "$srcdev" in
+	/dev/mmcblk*|/dev/mmc*|/dev/nvme*)
+		echo "tarkin-early-log: refus d'écrire sur $srcdev"
+		exit 1 ;;
+esac
+mkdir -p "$MNT/inventory"
+stamp() { cut -d. -f1 /proc/uptime; }
+write_dmesg() {
+	# unique tmp on tmpfs, then atomic-ish replace on FAT
+	dmesg > /tmp/early-dmesg.raw 2>/dev/null || cat /proc/kmsg > /tmp/early-dmesg.raw 2>/dev/null || return 0
+	if [ -f "$AWK" ]; then
+		awk -f "$AWK" /tmp/early-dmesg.raw > /tmp/early-dmesg.txt 2>/dev/null || cp /tmp/early-dmesg.raw /tmp/early-dmesg.txt
+	else
+		cp /tmp/early-dmesg.raw /tmp/early-dmesg.txt
+	fi
+	cp /tmp/early-dmesg.txt "$MNT/inventory/DMESG.TXT"
+	{
+		echo "uptime-s=$(stamp)"
+		echo "mount-source=$srcdev"
+		echo "note=journal incremental, ecrase a chaque cycle jusqu a LAST_ARCHIVE"
+	} > "$MNT/inventory/EARLY.TXT"
+	sync
+}
+echo "tarkin-early-log: premiere capture incremental sur $MNT/inventory"
+write_dmesg
+# Refresh until the full inventory archive is published, or 4 minutes.
+n=0
+while [ ! -f "$MNT/inventory/LAST_ARCHIVE" ] && [ "$n" -lt 120 ]; do
+	sleep 2
+	n=$((n + 1))
+	write_dmesg
+done
+if [ -f "$MNT/inventory/LAST_ARCHIVE" ]; then
+	echo "termine: $(cat "$MNT/inventory/LAST_ARCHIVE")" >> "$MNT/inventory/EARLY.TXT"
+else
+	echo "timeout: LAST_ARCHIVE absent, dernier dmesg conserve" >> "$MNT/inventory/EARLY.TXT"
+fi
+sync
+exit 0

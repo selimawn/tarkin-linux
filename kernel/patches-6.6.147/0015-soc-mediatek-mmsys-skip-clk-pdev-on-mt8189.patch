@@ -1,0 +1,69 @@
+From: Tarkin Linux <bot@git.selimawn.me>
+Date: Tue, 17 Nov 2026 20:25:00 +0100
+Subject: [PATCH] soc: mediatek: mmsys: do not spawn legacy clk platform device
+ on MT8189
+
+On MT8189, clk-mt8189-mmsys is a pure Device Tree driver (mtk_clk_simple_probe)
+bound directly to syscon@14000100 ("mediatek,mt8189-dispsys"), syscon@1e800000
+("mediatek,mt8189-mm-infra"), syscon@1e9800f0 ("mediatek,mt8189-gce-d") and
+syscon@1e9900f0 ("mediatek,mt8189-gce-m"). It has no platform_device_id table.
+
+mt8189_mmsys_driver_data still set .clk_driver = "clk-mt8189-mmsys", causing
+mtk_mmsys_probe() on syscon@14000000 ("mediatek,mt8189-mmsys") to register a
+spurious child platform device clk-mt8189-mmsys.N.auto without an of_node,
+which immediately failed to probe with -EINVAL (-22) on every boot:
+
+  clk-mt8189-mmsys: probe of clk-mt8189-mmsys.11.auto failed with error -22
+
+Drop .clk_driver from mt8189_mmsys_driver_data and guard the child clk
+platform_device registration/unregistration when .clk_driver is NULL.
+
+--- a/drivers/soc/mediatek/mtk-mmsys.c
++++ b/drivers/soc/mediatek/mtk-mmsys.c
+@@ -127,7 +127,6 @@
+ };
+ 
+ static const struct mtk_mmsys_driver_data mt8189_mmsys_driver_data = {
+-	.clk_driver = "clk-mt8189-mmsys",
+ 	.routes = mmsys_mt8189_routing_table,
+ 	.num_routes = ARRAY_SIZE(mmsys_mt8189_routing_table),
+ 	.def_config = mmsys_mt8189_disp0_default_table,
+@@ -725,11 +724,13 @@
+ 
+ 	platform_set_drvdata(pdev, mmsys);
+ 
+-	clks = platform_device_register_data(&pdev->dev, mmsys->data->clk_driver,
+-					     PLATFORM_DEVID_AUTO, NULL, 0);
+-	if (IS_ERR(clks))
+-		return PTR_ERR(clks);
+-	mmsys->clks_pdev = clks;
++	if (mmsys->data->clk_driver) {
++		clks = platform_device_register_data(&pdev->dev, mmsys->data->clk_driver,
++						     PLATFORM_DEVID_AUTO, NULL, 0);
++		if (IS_ERR(clks))
++			return PTR_ERR(clks);
++		mmsys->clks_pdev = clks;
++	}
+ 
+ 	if (mmsys->data->num_top_clk) {
+ 		struct device_node *node;
+@@ -780,7 +781,8 @@
+ 	drm = platform_device_register_data(&pdev->dev, "mediatek-drm",
+ 					    PLATFORM_DEVID_AUTO, NULL, 0);
+ 	if (IS_ERR(drm)) {
+-		platform_device_unregister(clks);
++		if (mmsys->clks_pdev)
++			platform_device_unregister(mmsys->clks_pdev);
+ 		return PTR_ERR(drm);
+ 	}
+ 	mmsys->drm_pdev = drm;
+@@ -797,7 +799,8 @@
+ 	struct mtk_mmsys *mmsys = platform_get_drvdata(pdev);
+ 
+ 	platform_device_unregister(mmsys->drm_pdev);
+-	platform_device_unregister(mmsys->clks_pdev);
++	if (mmsys->clks_pdev)
++		platform_device_unregister(mmsys->clks_pdev);
+ 
+ 	if (of_property_present(pdev->dev.of_node, "power-domains"))
+ 		pm_runtime_disable(&pdev->dev);

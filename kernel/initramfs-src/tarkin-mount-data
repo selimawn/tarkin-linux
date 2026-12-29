@@ -1,0 +1,36 @@
+#!/bin/sh
+# Mount the USB data partition on $1 (default /mnt/data).
+# Waits up to TARKIN_MOUNT_WAIT seconds (default 25) for USB enumeration.
+# Never runs fsck, never touches mmcblk*.
+set -eu
+if [ -f /bin/tarkin-lib.sh ]; then . /bin/tarkin-lib.sh; else . "$(dirname "$0")/tarkin-lib.sh"; fi
+mnt=${1:-$DATA_MOUNT}
+wait=${TARKIN_MOUNT_WAIT:-25}
+dev=""
+i=0
+while [ "$i" -le "$wait" ]; do
+	if dev=$(tarkin-find-data 2>/tmp/tarkin-find-data.err); then
+		break
+	fi
+	dev=""
+	i=$((i + 1))
+	[ "$i" -le "$wait" ] && sleep 1
+done
+if [ -z "$dev" ]; then
+	echo "tarkin-mount-data: partition données introuvable après ${wait}s."
+	[ -s /tmp/tarkin-find-data.err ] && cat /tmp/tarkin-find-data.err
+	exit 1
+fi
+# Extra safety: refuse if the resolved node looks like mmc.
+case "$dev" in
+	/dev/mmcblk*|/dev/mmc*|/dev/nvme*)
+		echo "tarkin-mount-data: refus de monter $dev (périphérique interne)"
+		exit 1 ;;
+esac
+mkdir -p "$mnt"
+if ! mount -t vfat -o "utf8,shortname=mixed,noexec,nodev,nosuid,flush,uid=0,gid=0" "$dev" "$mnt"; then
+	echo "tarkin-mount-data: échec du montage vfat de $dev"
+	exit 1
+fi
+echo "tarkin-mount-data: $dev -> $mnt (USB, PARTUUID=$DATA_PARTUUID)"
+exit 0

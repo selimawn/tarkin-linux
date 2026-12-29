@@ -1,0 +1,142 @@
+From 17ea90bca85be28166f8fe3950b5f660e5124bf2 Mon Sep 17 00:00:00 2001
+From: Selim Awn <selim@tarkin.local>
+Date: Wed, 18 Nov 2026 23:12:20 +0000
+Subject: [PATCH] drm/mediatek: preserve OVL 10-bit op mode across mixed planes
+ and restore gamma/CTM on CRTC enable
+
+On MT8189/MT8195 (supports_clrfmt_ext = true), GNOME Wayland allocates the
+primary plane (plane-0) as 10-bit XRGB2101010 (XR30) and the hardware cursor
+plane (plane-3) as 8-bit ARGB8888 (AR24).
+
+mtk_ovl_set_bit_depth() unconditionally overwrote OVL_OP_10BIT_MODE /
+OVL_OP_8BIT_MODE in DISP_REG_OVL_EN with the depth of whichever single layer
+was configured last. On wake-up from DPMS/s2idle (or whenever plane-3 updated
+after plane-0), the 8-bit cursor forced OVL0 into OVL_OP_8BIT_MODE while
+plane-0 continued feeding 10-bit XR30 samples, truncating bits [9:8] and
+producing 4x rainbow contour wraparound bands until the cursor auto-hid.
+It also used a 0xFF mask instead of 0xF for 4-bit nibbles in CLRFMT_EXT and
+raced readl() against queued CMDQ writes.
+
+Track active 10-bit layers in ovl->layer_10bit_mask and update CLRFMT_EXT via
+mtk_ddp_write_mask so OVL_OP_10BIT_MODE stays enabled whenever any active
+layer is 10-bit. Also restore gamma/CTM in mtk_crtc_atomic_enable().
+---
+ drivers/gpu/drm/mediatek/mtk_crtc.c     |  5 ++++
+ drivers/gpu/drm/mediatek/mtk_disp_ovl.c | 40 ++++++++++++++++++-------
+ 2 files changed, 34 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_crtc.c b/drivers/gpu/drm/mediatek/mtk_crtc.c
+index d7016fa..b713046 100644
+--- a/drivers/gpu/drm/mediatek/mtk_crtc.c
++++ b/drivers/gpu/drm/mediatek/mtk_crtc.c
+@@ -1499,6 +1499,11 @@ static void mtk_crtc_atomic_enable(struct drm_crtc *crtc,
+ 		return;
+ 	}
+ 
++	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
++		mtk_ddp_gamma_set(mtk_crtc->ddp_comp[i], crtc_state);
++		mtk_ddp_ctm_set(mtk_crtc->ddp_comp[i], crtc_state, NULL);
++	}
++
+ 	drm_crtc_vblank_on(crtc);
+ 	mtk_crtc->enabled = true;
+ 
+diff --git a/drivers/gpu/drm/mediatek/mtk_disp_ovl.c b/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
+index f1ada81..b4b0e5c 100644
+--- a/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
++++ b/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
+@@ -77,7 +77,7 @@
+ 					0 : OVL_CON_CLRFMT_RGB)
+ #define OVL_CON_CLRFMT_RGB888(ovl)	((ovl)->data->fmt_rgb565_is_0 ? \
+ 					OVL_CON_CLRFMT_RGB : 0)
+-#define OVL_CON_CLRFMT_BIT_DEPTH_MASK(ovl)	(0xFF << 4 * (ovl))
++#define OVL_CON_CLRFMT_BIT_DEPTH_MASK(ovl)	(0xF << 4 * (ovl))
+ #define OVL_CON_CLRFMT_BIT_DEPTH(depth, ovl)	(depth << 4 * (ovl))
+ #define OVL_CON_CLRFMT_8_BIT			0x00
+ #define OVL_CON_CLRFMT_10_BIT			0x01
+@@ -169,6 +169,7 @@ struct mtk_disp_ovl {
+ 	const struct mtk_disp_ovl_data	*data;
+ 	void				(*vblank_cb)(void *data);
+ 	void				*vblank_cb_data;
++	u32				layer_10bit_mask;
+ };
+ 
+ static irqreturn_t mtk_disp_ovl_irq_handler(int irq, void *dev_id)
+@@ -265,7 +266,9 @@ void mtk_ovl_start(struct device *dev)
+ 		writel_relaxed(reg, ovl->regs + DISP_REG_OVL_DATAPATH_CON);
+ 	}
+ 
++	ovl->layer_10bit_mask = 0;
+ 	reg = readl(ovl->regs + DISP_REG_OVL_EN);
++	reg &= ~(OVL_OP_10BIT_MODE | OVL_OP_8BIT_MODE);
+ 	reg |= OVL_EN | OVL_OP_8BIT_MODE;
+ 	writel_relaxed(reg, ovl->regs + DISP_REG_OVL_EN);
+ }
+@@ -274,6 +277,7 @@ void mtk_ovl_stop(struct device *dev)
+ {
+ 	struct mtk_disp_ovl *ovl = dev_get_drvdata(dev);
+ 
++	ovl->layer_10bit_mask = 0;
+ 	writel_relaxed(0x0, ovl->regs + DISP_REG_OVL_EN);
+ 	if (ovl->data->smi_id_en) {
+ 		unsigned int reg;
+@@ -296,25 +300,26 @@ static void mtk_ovl_set_bit_depth(struct device *dev, int idx, u32 format,
+ 				  struct cmdq_pkt *cmdq_pkt)
+ {
+ 	struct mtk_disp_ovl *ovl = dev_get_drvdata(dev);
+-	unsigned int reg;
+ 	unsigned int bit_depth = OVL_CON_CLRFMT_8_BIT;
+ 
+ 	if (!ovl->data->supports_clrfmt_ext)
+ 		return;
+ 
+-	reg = readl(ovl->regs + DISP_REG_OVL_CLRFMT_EXT);
+-	reg &= ~OVL_CON_CLRFMT_BIT_DEPTH_MASK(idx);
+-
+-	if (is_10bit_rgb(format))
++	if (is_10bit_rgb(format)) {
+ 		bit_depth = OVL_CON_CLRFMT_10_BIT;
++		ovl->layer_10bit_mask |= BIT(idx);
++	} else {
++		ovl->layer_10bit_mask &= ~BIT(idx);
++	}
+ 
+-	reg |= OVL_CON_CLRFMT_BIT_DEPTH(bit_depth, idx);
+-
+-	mtk_ddp_write(cmdq_pkt, reg, &ovl->cmdq_reg,
+-		      ovl->regs, DISP_REG_OVL_CLRFMT_EXT);
++	mtk_ddp_write_mask(cmdq_pkt,
++			   OVL_CON_CLRFMT_BIT_DEPTH(bit_depth, idx),
++			   &ovl->cmdq_reg, ovl->regs,
++			   DISP_REG_OVL_CLRFMT_EXT,
++			   OVL_CON_CLRFMT_BIT_DEPTH_MASK(idx));
+ 
+ 	mtk_ddp_write_mask(cmdq_pkt,
+-			   is_10bit_rgb(format) ? OVL_OP_10BIT_MODE : OVL_OP_8BIT_MODE,
++			   ovl->layer_10bit_mask ? OVL_OP_10BIT_MODE : OVL_OP_8BIT_MODE,
+ 			   &ovl->cmdq_reg, ovl->regs,
+ 			   DISP_REG_OVL_EN, OVL_OP_10BIT_MODE | OVL_OP_8BIT_MODE);
+ }
+@@ -408,6 +413,19 @@ void mtk_ovl_layer_off(struct device *dev, unsigned int idx,
+ 			   DISP_REG_OVL_SRC_CON, BIT(idx));
+ 	mtk_ddp_write(cmdq_pkt, 0, &ovl->cmdq_reg, ovl->regs,
+ 		      DISP_REG_OVL_RDMA_CTRL(idx));
++	if (ovl->data->supports_clrfmt_ext &&
++	    (ovl->layer_10bit_mask & BIT(idx))) {
++		ovl->layer_10bit_mask &= ~BIT(idx);
++		mtk_ddp_write_mask(cmdq_pkt, 0, &ovl->cmdq_reg, ovl->regs,
++				   DISP_REG_OVL_CLRFMT_EXT,
++				   OVL_CON_CLRFMT_BIT_DEPTH_MASK(idx));
++		mtk_ddp_write_mask(cmdq_pkt,
++				   ovl->layer_10bit_mask ?
++				   OVL_OP_10BIT_MODE : OVL_OP_8BIT_MODE,
++				   &ovl->cmdq_reg, ovl->regs,
++				   DISP_REG_OVL_EN,
++				   OVL_OP_10BIT_MODE | OVL_OP_8BIT_MODE);
++	}
+ }
+ 
+ static unsigned int mtk_ovl_fmt_convert(struct mtk_disp_ovl *ovl,
+-- 
+2.47.3
+

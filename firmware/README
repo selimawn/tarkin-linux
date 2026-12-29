@@ -1,0 +1,8 @@
+Source: linux-firmware.git (kernel.org) WHENCE versions 20261016 for mt7925.
+Licence: LICENSES/LICENCE.mediatek (redistributable).
+regulatory.db: wireless-regdb.git (kernel.org), see regulatory.LICENSE.
+
+scp.img (MT8189 SCP): not stored in this tree (*.img is gitignored).
+Fetched at build time from upstream linux-firmware; see scp-img.json.
+Installed into the USB image's /lib/firmware/mediatek/mt8189/; the kernel
+loads it in RAM. It is never flashed to the Chromebook firmware.

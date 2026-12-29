@@ -1,0 +1,136 @@
+# Fallback mixer state for mt8189_rt5650 when UCM is not applied
+# (plain aplay, first boot, etc.). Names matter more than numids;
+# alsactl restore -f will skip controls that cannot be matched.
+state.mt8189_rt5650 {
+	control.1 {
+		iface MIXER
+		name 'I2SOUT0_CH1 DL0_CH1'
+		value true
+	}
+	control.2 {
+		iface MIXER
+		name 'I2SOUT0_CH2 DL0_CH2'
+		value true
+	}
+	control.3 {
+		iface MIXER
+		name 'UL0_CH1 I2SIN0_CH1'
+		value true
+	}
+	control.4 {
+		iface MIXER
+		name 'UL0_CH2 I2SIN0_CH2'
+		value true
+	}
+	control.5 {
+		iface MIXER
+		name 'DAC1 MIXL DAC1 Switch'
+		value true
+	}
+	control.6 {
+		iface MIXER
+		name 'DAC1 MIXR DAC1 Switch'
+		value true
+	}
+	control.7 {
+		iface MIXER
+		name 'Stereo DAC MIXL DAC L1 Switch'
+		value true
+	}
+	control.8 {
+		iface MIXER
+		name 'Stereo DAC MIXR DAC R1 Switch'
+		value true
+	}
+	control.9 {
+		iface MIXER
+		name 'DAC MIXL Sto DAC Mix L Switch'
+		value true
+	}
+	control.10 {
+		iface MIXER
+		name 'DAC MIXR Sto DAC Mix R Switch'
+		value true
+	}
+	control.11 {
+		iface MIXER
+		name 'SPK MIXL DAC L1 Switch'
+		value true
+	}
+	control.12 {
+		iface MIXER
+		name 'SPK MIXR DAC R1 Switch'
+		value true
+	}
+	control.13 {
+		iface MIXER
+		name 'SPKVOL L Switch'
+		value true
+	}
+	control.14 {
+		iface MIXER
+		name 'SPKVOL R Switch'
+		value true
+	}
+	control.15 {
+		iface MIXER
+		name 'SPOL MIX SPKVOL L Switch'
+		value true
+	}
+	control.16 {
+		iface MIXER
+		name 'SPOR MIX SPKVOL R Switch'
+		value true
+	}
+	control.17 {
+		iface MIXER
+		name 'Speaker Channel Switch'
+		value true
+	}
+	control.18 {
+		iface MIXER
+		name 'Ext Spk Switch'
+		value true
+	}
+	control.19 {
+		iface MIXER
+		name 'Headphone Channel Switch'
+		value false
+	}
+	control.20 {
+		iface MIXER
+		name 'DAC1 Playback Volume'
+		value.0 87
+		value.1 87
+	}
+	control.21 {
+		iface MIXER
+		name 'Speaker Playback Volume'
+		value.0 23
+		value.1 23
+	}
+	control.22 {
+		iface MIXER
+		name 'Speaker ClassD Playback Volume'
+		value.0 4
+		value.1 4
+	}
+	control.23 {
+		iface MIXER
+		name 'Headphone Playback Volume'
+		value.0 20
+		value.1 20
+	}
+	control.24 {
+		iface MIXER
+		name 'ADC Capture Volume'
+		value.0 55
+		value.1 55
+	}
+	control.25 {
+		iface MIXER
+		name 'IN Capture Volume'
+		value.0 27
+		value.1 27
+	}
+}

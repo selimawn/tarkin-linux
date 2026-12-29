@@ -1,0 +1,58 @@
+From: Tarkin Linux <bot@git.selimawn.me>
+Date: Sat, 14 Nov 2026 00:40:00 +0100
+Subject: [PATCH] ASoC: mediatek: mt8189-nau8825: program the RT5650 slot data
+ width
+
+0004 replaced the upstream snd_soc_dai_set_tdm_slot(codec, 0, 0, 2,
+bitwidth) with set_tdm_slot(codec, 0, 0, 0, 0) for the RT5650, to make
+sure TDM is off. TDM is only enabled by a non-zero TX/RX mask
+(rt5645_set_tdm_slot()), but the same call also programs the RT5650 data
+length fields of TDM_CTRL_1 (0x77, bits 7:6 in / 5:4 out). With width 0
+they stay at 16 bits.
+
+Measured on Tarkin during hw:0,0 playback (outputs muted):
+  S16_LE: I2S1_SDP 0x70=8000 (DL 16), TDM_CTRL_1 0x77=0000, PLL 0x81=1701
+  S24_LE: I2S1_SDP 0x70=8020 (DL 24), TDM_CTRL_1 0x77=0000, PLL 0x81=0b01
+AFE side is consistent for S24_LE (0009/0010): DL0 monitor shows the
+24-bit samples MSB-aligned with the same amplitude as S16, ETDM_OUT0
+BIT_LENGTH 23 / WORD_LENGTH 31 (64fs). S16_LE is heard, S24_LE is not.
+The only codec field left at 16 bits for S24_LE is TDM_CTRL_1.
+
+Reference: mt8186-mt6366.c drives the same RT5650 on MTK I2S at S24_LE in
+32-bit slots (mt8186_i2s_hw_params_24le_fixup) with
+set_tdm_slot(codec_dai, 0, 0, 2, 24) and a BCLK1 PLL at rate * 64.
+chromeos-6.6 and mainline mt8189-nau8825.c also call
+set_tdm_slot(codec_dai, 0, 0, 2, bitwidth). Chrome OS itself (CRAS,
+mt8189_rt5650.tarkin UCM, kernel 6.6.135) never opens this PCM in
+anything but S16_LE, where both calls write 0x77 = 0.
+
+S16_LE is unchanged (width 16 writes the same 0). Listening test
+pending (S24_LE).
+---
+ sound/soc/mediatek/mt8189/mt8189-nau8825.c | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+--- a/sound/soc/mediatek/mt8189/mt8189-nau8825.c
++++ b/sound/soc/mediatek/mt8189/mt8189-nau8825.c
+@@ -1039,9 +1039,17 @@
+ 			bclk = snd_soc_tdm_params_to_bclk(params,
+ 				mt8189_i2s_slot_width(params_format(params)),
+ 				2, 0);
+-			ret = snd_soc_dai_set_tdm_slot(codec_dai, 0, 0, 0, 0);
++			/*
++			 * No TX/RX mask, so TDM stays off. The RT5650 has a
++			 * second data-length field in TDM_CTRL_1 (0x77 bits
++			 * 7:4) next to I2S1_SDP; keep it equal to the sample
++			 * width set by rt5645_hw_params() (width 0 left it at
++			 * 16 bits for S24_LE). Same call as the upstream
++			 * mt8189 and mt8186+rt5650 machine drivers.
++			 */
++			ret = snd_soc_dai_set_tdm_slot(codec_dai, 0, 0, 2, bitwidth);
+ 			if (ret) {
+-				dev_err(card->dev, "failed to disable tdm slot\n");
++				dev_err(card->dev, "failed to set rt5650 slot width\n");
+ 				return ret;
+ 			}
+ 			ret = snd_soc_dai_set_pll(codec_dai, 0, RT5645_PLL1_S_BCLK1,
+-- 
+2.47.3

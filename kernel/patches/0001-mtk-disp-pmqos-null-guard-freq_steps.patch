@@ -1,0 +1,33 @@
+From: Chromebook bot <bot@git.selimawn.me>
+Subject: [PATCH] drm/mediatek: pmqos: guard NULL freq_steps when CONFIG_MTK_DPC=n
+
+Sur Tarkin (MT8189), CONFIG_MTK_DPC est désactivé. mtk_disp_pmqos_mmdvfs_init()
+n'alloue donc jamais priv->freq_steps, mais probe() pose quand même step_size=1.
+mtk_disp_pmqos_set_mmclk_by_pixclk() lisait freq_steps[step_size-1] → NULL deref
+pendant drm_fbdev_generic_setup / fbcon takeover (boot 1, 2026-11-09).
+
+Sans DPC, set_mmclk() est déjà un no-op : on retourne tôt si freq_steps est NULL.
+
+Aussi : mtk_disp_pmqos_clear_channel_srt_bw vérifie déjà !priv (conservé).
+
+---
+--- a/drivers/gpu/drm/mediatek/mtk_disp_pmqos.c
++++ b/drivers/gpu/drm/mediatek/mtk_disp_pmqos.c
+@@ -209,10 +209,16 @@
+ 	unsigned long freq = pixclk * 1000000;
+ 	int i;
+ 
++	/* freq_steps is only filled by mtk_disp_pmqos_mmdvfs_init(), which is
++	 * compiled out when CONFIG_MTK_DPC is disabled. probe() still sets
++	 * step_size=1, so the lookup below used to NULL-deref and panic on
++	 * Tarkin during drm_fbdev_generic_setup / fbcon takeover.
++	 * Without DPC, set_mmclk() is a no-op anyway; just return.
++	 */
+ 	if (!dev)
+ 		return;
+ 	priv = dev_get_drvdata(dev);
+-	if (!priv)
++	if (!priv || !priv->freq_steps || priv->step_size <= 0)
+ 		return;
+ 
+ 	if (freq > priv->freq_steps[priv->step_size - 1]) {

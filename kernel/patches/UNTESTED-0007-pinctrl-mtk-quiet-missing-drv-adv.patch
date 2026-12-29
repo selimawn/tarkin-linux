@@ -1,0 +1,117 @@
+UNTESTED — DO NOT wire this into the build.
+
+This file is NOT listed in build/fetch-kernel.sh PATCH_LIST and must stay
+out of it until it has been tested live on the Tarkin, one change at a
+time, after a Ctrl+U boot. Do not change image build defaults to apply it.
+
+Subject: pinctrl: mediatek: do not spam when a pin has no DRV_ADV register
+
+Root cause of the mt8189-pinctrl "Not support field 22 for pin = N" flood
+------------------------------------------------------------------------
+PINCTRL_PIN_REG_DRV_ADV is field 22 (0-based enum in
+pinctrl-mtk-common-v2.h: MODE … DRV=12 … DRV_EN=19, DRV_E0=20,
+DRV_E1=21, DRV_ADV=22, RSEL=23).
+
+MT8189 is not missing the SoC table. pinctrl-mt8189.c already has
+mt8189_pin_drv_adv_range[] and registers it in mt8189_reg_cals
+([PINCTRL_PIN_REG_DRV_ADV] = MTK_RANGE(mt8189_pin_drv_adv_range)).
+
+That range only covers pins 51–68 and 180–181 (I2C / special pads that
+actually have the advanced-drive register). Ordinary pins (GPIO 14, 31,
+32, 110, 139, 150–153, …) only have the regular DRV field. That is
+expected hardware, not a hole to invent register maps for.
+
+Two things turn the expected -ENOTSUPP into a console flood:
+
+1. mtk_pconf_group_set() in pinctrl-paris.c always calls
+   adv_drive_set(pin, 0) when the SoC provides adv_drive_set, to disable
+   advanced-drive mode unless the group asked for drive-strength-microamp
+   or mediatek,drive-strength-adv. MT8189 sets
+   .adv_drive_set = mtk_pinconf_adv_drive_set_raw, so every muxed pin
+   at boot is poked for field 22, including pins that do not have it.
+   That is the remaining ~49 boot warnings after the debugfs dump was
+   stopped (boot v4: 4265 lines → 49).
+
+2. mtk_hw_pin_field_lookup() logs every per-pin miss with dev_dbg
+   "Not support field %d for pin = %d (%s)". The -tarkin-diag kernel
+   (CONFIG_DEBUG_PINCTRL, CONFIG_DYNAMIC_DEBUG, cmdline loglevel=8
+   ignore_loglevel, plus earlier inventory dumps of pinconf-pins)
+   makes those messages visible. A debugfs pinconf dump also walks
+   MTK_PIN_CONFIG_DRV_ADV on every pin.
+
+What this patch does (minimal proper fix)
+-----------------------------------------
+- Do not dev_dbg the common "this pin has no such field" miss. Sparse
+  tables are normal. Keep the "this SoC has no table for this field"
+  message. Callers already handle -ENOTSUPP.
+- In mtk_pconf_group_set, ignore -ENOTSUPP / -EOPNOTSUPP from the
+  default adv_drive_set(pin, 0). Do not treat a pin without DRV_ADV
+  as a programming error.
+
+What this patch does NOT do
+---------------------------
+- It does not add fake DRV_ADV entries for pins 14, 110, 139, etc.
+  Those pads do not have the hardware field; inventing a mapping would
+  be worse than the log spam.
+- A release kernel should still drop the diag leftovers
+  (DEBUG_PINCTRL, ignore_loglevel, loglevel=8, LOCALVERSION=-tarkin-diag).
+  That is a config/cmdline change, not this patch, and also needs a
+  live boot test.
+
+Test plan when the machine is on (one change, then test)
+--------------------------------------------------------
+- Apply only this patch, rebuild, install on the USB image, Ctrl+U.
+- Confirm the "Not support field 22" flood is gone from dmesg.
+- Confirm I2C, eDP, jack detect, Wi-Fi and keyboard still work
+  (pins 51–68 / 180–181 still have DRV_ADV; everything else still
+  uses regular DRV).
+- Only then consider adding it to PATCH_LIST.
+
+diff -Naur a/drivers/pinctrl/mediatek/pinctrl-mtk-common-v2.c b/drivers/pinctrl/mediatek/pinctrl-mtk-common-v2.c
+--- a/drivers/pinctrl/mediatek/pinctrl-mtk-common-v2.c
++++ b/drivers/pinctrl/mediatek/pinctrl-mtk-common-v2.c
+@@ -104,11 +104,16 @@
+ 			start = check + 1;
+ 	}
+ 
+-	if (!found) {
+-		dev_dbg(hw->dev, "Not support field %d for pin = %d (%s)\n",
+-			field, desc->number, desc->name);
++	if (!found)
++		/*
++		 * Sparse field tables are normal: not every pin has every
++		 * register (on MT8189, DRV_ADV / field 22 exists only for
++		 * pins 51-68 and 180-181). Callers already handle
++		 * -ENOTSUPP. Do not log each expected miss: under a diag
++		 * kernel (DEBUG_PINCTRL, ignore_loglevel) that floods the
++		 * console at boot and on pinconf dumps.
++		 */
+ 		return -ENOTSUPP;
+-	}
+ 
+ 	c = rc->range + check;
+ 
+diff -Naur a/drivers/pinctrl/mediatek/pinctrl-paris.c b/drivers/pinctrl/mediatek/pinctrl-paris.c
+--- a/drivers/pinctrl/mediatek/pinctrl-paris.c
++++ b/drivers/pinctrl/mediatek/pinctrl-paris.c
+@@ -815,10 +815,18 @@
+ 	 * Disable advanced drive strength mode if drive-strength-microamp
+ 	 * is not set. However, mediatek,drive-strength-adv takes precedence
+ 	 * as its value can explicitly request the mode be enabled or not.
++	 * Pins that have no DRV_ADV register return -ENOTSUPP; that is
++	 * expected (see mt8189_pin_drv_adv_range) and must not fail the
++	 * group set.
+ 	 */
+ 	if (hw->soc->adv_drive_set && !drive_strength_uA_found &&
+-	    !adv_drve_strength_found)
+-		hw->soc->adv_drive_set(hw, &hw->soc->pins[grp->pin], 0);
++	    !adv_drve_strength_found) {
++		int adv_err;
++
++		adv_err = hw->soc->adv_drive_set(hw, &hw->soc->pins[grp->pin], 0);
++		if (adv_err && adv_err != -ENOTSUPP && adv_err != -EOPNOTSUPP)
++			return adv_err;
++	}
+ 
+ 	return 0;
+ }

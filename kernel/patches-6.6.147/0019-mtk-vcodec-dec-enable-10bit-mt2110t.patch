@@ -1,0 +1,189 @@
+From 6940e79df9b263de4d00e5a59c5cdb501ac38618 Mon Sep 17 00:00:00 2001
+From: Tarkin Linux <bot@git.selimawn.me>
+Date: Wed, 18 Nov 2026 23:56:14 +0000
+Subject: [PATCH] media: mediatek: vcodec: enable 10-bit HEVC Main10 (MT2110T)
+ on MT8189
+
+Enable 10-bit HEVC Main10 (and VP9 Profile 2) V4L2_PIX_FMT_MT2110T capture
+on MT8189 (MTK_VDEC_PURE_SINGLE_CORE):
+
+- Remove the temporary 8-bit-only SPS guard on MTK_VDEC_PURE_SINGLE_CORE and
+  advertise V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10 on MTK_VDEC_MT8189.
+- Compute 10-bit bytesperline (width * 5 / 4 = 20 bytes per 16-pixel tile)
+  consistently across mtk_vcodec_dec_init_pic_info(),
+  mtk_vcodec_dec_set_stateless_cap_fmt(), vidioc_try_fmt(), and
+  vidioc_vdec_g_fmt(), plus fallback fb_sz in mtk_vcodec_get_pic_info().
+- Use ctx->picinfo.fb_sz[0] for single-plane chroma offset in
+  vdec_hevc_slice_single_decode().
+---
+ .../mediatek/vcodec/decoder/mtk_vcodec_dec.c  | 70 ++++++++++++-------
+ .../vcodec/decoder/mtk_vcodec_dec_stateless.c | 12 ++--
+ .../decoder/vdec/vdec_hevc_req_multi_if.c     |  2 +-
+ 3 files changed, 53 insertions(+), 31 deletions(-)
+
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c
+index a266e98..d40fce6 100644
+--- a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c
++++ b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c
+@@ -269,18 +269,25 @@ static int mtk_vcodec_dec_init_pic_info(struct mtk_vcodec_dec_ctx *ctx, enum v4l
+ 		mtk_v4l2_vdec_dbg(0, ctx, "[%d] Getting GET_PARAM_PICTURE_INFO failed.", ctx->id);
+ 
+ 	q_data = mtk_vdec_get_q_data(ctx, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+-	if (q_data->fmt->num_planes == 1) {
+-		q_data->sizeimage[0] = ctx->picinfo.fb_sz[0] + ctx->picinfo.fb_sz[1];
+-		q_data->bytesperline[0] = ctx->picinfo.buf_w;
+-	} else {
+-		if (ctx->is_secure_playback)
+-			q_data->sizeimage[0] = ctx->picinfo.fb_sz[0] + ctx->picinfo.fb_sz[1];
+-		else
+-			q_data->sizeimage[0] = ctx->picinfo.fb_sz[0];
++	{
++		unsigned int bpl = (q_data->fmt->fourcc == V4L2_PIX_FMT_MT2110T ||
++				    q_data->fmt->fourcc == V4L2_PIX_FMT_MT2110R ||
++				    ctx->is_10bit_bitstream) ?
++				   (ctx->picinfo.buf_w * 5 / 4) : ctx->picinfo.buf_w;
+ 
+-		q_data->bytesperline[0] = ctx->picinfo.buf_w;
+-		q_data->sizeimage[1] = ctx->picinfo.fb_sz[1];
+-		q_data->bytesperline[1] = ctx->picinfo.buf_w;
++		if (q_data->fmt->num_planes == 1) {
++			q_data->sizeimage[0] = ctx->picinfo.fb_sz[0] + ctx->picinfo.fb_sz[1];
++			q_data->bytesperline[0] = bpl;
++		} else {
++			if (ctx->is_secure_playback)
++				q_data->sizeimage[0] = ctx->picinfo.fb_sz[0] + ctx->picinfo.fb_sz[1];
++			else
++				q_data->sizeimage[0] = ctx->picinfo.fb_sz[0];
++
++			q_data->bytesperline[0] = bpl;
++			q_data->sizeimage[1] = ctx->picinfo.fb_sz[1];
++			q_data->bytesperline[1] = bpl;
++		}
+ 	}
+ 
+ 	q_data->coded_width = ctx->picinfo.buf_w;
+@@ -319,17 +326,18 @@ static void mtk_vcodec_dec_set_stateless_cap_fmt(struct mtk_vcodec_dec_ctx *ctx)
+ 	struct mtk_q_data *q_data = &ctx->q_data[MTK_Q_DATA_DST];
+ 	unsigned int buf_w = ALIGN(ctx->picinfo.pic_w, VCODEC_DEC_ALIGNED_64);
+ 	unsigned int buf_h = ALIGN(ctx->picinfo.pic_h, VCODEC_DEC_ALIGNED_64);
+-	unsigned int y_size = buf_w * buf_h;
++	unsigned int bpl = ctx->is_10bit_bitstream ? (buf_w * 5 / 4) : buf_w;
++	unsigned int y_size = bpl * buf_h;
+ 
+ 	q_data->coded_width = buf_w;
+ 	q_data->coded_height = buf_h;
+-	q_data->bytesperline[0] = buf_w;
++	q_data->bytesperline[0] = bpl;
+ 	if (q_data->fmt->num_planes == 1) {
+ 		q_data->sizeimage[0] = y_size + y_size / 2;
+ 	} else {
+ 		q_data->sizeimage[0] = y_size;
+ 		q_data->sizeimage[1] = y_size / 2;
+-		q_data->bytesperline[1] = buf_w;
++		q_data->bytesperline[1] = bpl;
+ 	}
+ }
+ 
+@@ -436,16 +444,20 @@ static int vidioc_try_fmt(struct mtk_vcodec_dec_ctx *ctx, struct v4l2_format *f,
+ 				  tmp_w, tmp_h, pix_fmt_mp->width, pix_fmt_mp->height,
+ 				  pix_fmt_mp->width * pix_fmt_mp->height);
+ 
+-		pix_fmt_mp->num_planes = fmt->num_planes;
+-		pix_fmt_mp->plane_fmt[0].sizeimage =
+-				pix_fmt_mp->width * pix_fmt_mp->height;
+-		pix_fmt_mp->plane_fmt[0].bytesperline = pix_fmt_mp->width;
++		{
++			unsigned int bpl = (fmt->fourcc == V4L2_PIX_FMT_MT2110T ||
++					    fmt->fourcc == V4L2_PIX_FMT_MT2110R) ?
++					   (pix_fmt_mp->width * 5 / 4) : pix_fmt_mp->width;
+ 
+-		if (pix_fmt_mp->num_planes == 2) {
+-			pix_fmt_mp->plane_fmt[1].sizeimage =
+-				(pix_fmt_mp->width * pix_fmt_mp->height) / 2;
+-			pix_fmt_mp->plane_fmt[1].bytesperline =
+-				pix_fmt_mp->width;
++			pix_fmt_mp->num_planes = fmt->num_planes;
++			pix_fmt_mp->plane_fmt[0].sizeimage = bpl * pix_fmt_mp->height;
++			pix_fmt_mp->plane_fmt[0].bytesperline = bpl;
++
++			if (pix_fmt_mp->num_planes == 2) {
++				pix_fmt_mp->plane_fmt[1].sizeimage =
++					(bpl * pix_fmt_mp->height) / 2;
++				pix_fmt_mp->plane_fmt[1].bytesperline = bpl;
++			}
+ 		}
+ 	}
+ 
+@@ -766,8 +778,16 @@ static int vidioc_vdec_g_fmt(struct file *file, void *priv,
+ 			q_data->sizeimage[0] = ctx->picinfo.fb_sz[0];
+ 
+ 		q_data->sizeimage[1] = ctx->picinfo.fb_sz[1];
+-		q_data->bytesperline[0] = ctx->last_decoded_picinfo.buf_w;
+-		q_data->bytesperline[1] = ctx->last_decoded_picinfo.buf_w;
++		{
++			unsigned int bpl = (q_data->fmt->fourcc == V4L2_PIX_FMT_MT2110T ||
++					    q_data->fmt->fourcc == V4L2_PIX_FMT_MT2110R ||
++					    ctx->is_10bit_bitstream) ?
++					   (ctx->last_decoded_picinfo.buf_w * 5 / 4) :
++					   ctx->last_decoded_picinfo.buf_w;
++
++			q_data->bytesperline[0] = bpl;
++			q_data->bytesperline[1] = bpl;
++		}
+ 		q_data->coded_width = ctx->picinfo.buf_w;
+ 		q_data->coded_height = ctx->picinfo.buf_h;
+ 		ctx->last_decoded_picinfo.cap_fourcc = q_data->fmt->fourcc;
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_stateless.c b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_stateless.c
+index 453f231..d4a68a3 100644
+--- a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_stateless.c
++++ b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_stateless.c
+@@ -458,8 +458,13 @@ static void mtk_vcodec_get_pic_info(struct mtk_vcodec_dec_ctx *ctx)
+ 	 * when get pic info fail.
+ 	 */
+ 	ret = vdec_if_get_param(ctx, GET_PARAM_PIC_INFO, &ctx->picinfo);
+-	if (ret)
++	if (ret) {
+ 		mtk_v4l2_vdec_dbg(0, ctx, "[%d] Getting GET_PARAM_PICTURE_INFO failed.", ctx->id);
++		ctx->picinfo.buf_w = ALIGN(ctx->picinfo.pic_w, VCODEC_DEC_ALIGNED_64);
++		ctx->picinfo.buf_h = ALIGN(ctx->picinfo.pic_h, VCODEC_DEC_ALIGNED_64);
++		ctx->picinfo.fb_sz[0] = (ctx->picinfo.buf_w * ctx->picinfo.buf_h * 5) / 4;
++		ctx->picinfo.fb_sz[1] = ctx->picinfo.fb_sz[0] / 2;
++	}
+ 
+ 	ctx->last_decoded_picinfo = ctx->picinfo;
+ 
+@@ -551,10 +556,6 @@ static int mtk_vdec_s_ctrl(struct v4l2_ctrl *ctrl)
+ 	case V4L2_CID_STATELESS_HEVC_SPS:
+ 		h265 = (struct v4l2_ctrl_hevc_sps *)hdr_ctrl->p_new.p;
+ 
+-		if (dec_pdata->hw_arch == MTK_VDEC_PURE_SINGLE_CORE &&
+-		    (h265->bit_depth_chroma_minus8 != 0 || h265->bit_depth_luma_minus8 != 0))
+-			return -EINVAL;
+-
+ 		if (h265->bit_depth_chroma_minus8 == 2 && h265->bit_depth_luma_minus8 == 2) {
+ 			ctx->is_10bit_bitstream = true;
+ 		} else if (h265->bit_depth_chroma_minus8 != 0 &&
+@@ -717,6 +718,7 @@ static void mtk_vcodec_dec_fill_h265_profile(struct v4l2_ctrl_config *cfg,
+ {
+ 	switch (ctx->dev->chip_name) {
+ 	case MTK_VDEC_MT8188:
++	case MTK_VDEC_MT8189:
+ 	case MTK_VDEC_MT8195:
+ 	case MTK_VDEC_MT8196:
+ 		cfg->max = V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10;
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_hevc_req_multi_if.c b/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_hevc_req_multi_if.c
+index 41e5d2d..058461e 100644
+--- a/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_hevc_req_multi_if.c
++++ b/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_hevc_req_multi_if.c
+@@ -1168,7 +1168,7 @@ static int vdec_hevc_slice_single_decode(void *h_vdec, struct mtk_vcodec_mem *bs
+ 	y_fb_dma = (u64)fb->base_y.dma_addr;
+ 	if (!ctx->is_secure_playback) {
+ 		if (ctx->q_data[MTK_Q_DATA_DST].fmt->num_planes == 1)
+-			c_fb_dma = y_fb_dma + ctx->picinfo.buf_w * ctx->picinfo.buf_h;
++			c_fb_dma = y_fb_dma + ctx->picinfo.fb_sz[0];
+ 		else
+ 			c_fb_dma = (u64)fb->base_c.dma_addr;
+ 	}
+-- 
+2.47.3
+

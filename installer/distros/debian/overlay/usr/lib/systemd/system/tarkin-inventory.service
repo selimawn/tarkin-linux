@@ -1,0 +1,13 @@
+[Unit]
+Description=Inventaire matériel Tarkin (manuel, désactivé par défaut)
+RequiresMountsFor=/mnt/data
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/collect-inventory
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

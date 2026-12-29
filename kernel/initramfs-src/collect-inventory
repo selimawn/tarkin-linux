@@ -1,0 +1,860 @@
+#!/bin/sh
+# Collect a hardware inventory onto the USB data partition. Read-only on the
+# machine; writes only go to the already-mounted FAT partition (DATA_MOUNT).
+# Safe to re-run by hand. Usage: collect-inventory [--quick]
+#
+# v3: each section is written to the USB partition and synced as soon as it
+# finishes. PROGRESS.TXT is updated (and synced) before every step and every
+# risky debugfs file. Known-dangerous debugfs dumps are skipped unless
+# ENABLE_RISKY.TXT exists on the data partition or tarkin.inv_risky=1 is on
+# the kernel cmdline. A hard kernel hang (MMIO into an unpowered clock /
+# regulator) cannot be interrupted by timeout(1); the progress log is what
+# identifies the culprit file next time.
+set -u
+if [ -f /bin/tarkin-lib.sh ]; then . /bin/tarkin-lib.sh; else . "$(dirname "$0")/tarkin-lib.sh"; fi
+AWK=/bin/sanitize.awk
+[ -f "$AWK" ] || AWK="$(dirname "$0")/sanitize.awk"
+MNT=$DATA_MOUNT
+QUICK=0
+RISKY=0
+[ "${1:-}" = "--quick" ] && QUICK=1
+if [ "$QUICK" -eq 0 ] && grep -q 'tarkin.inv_quick=1' /proc/cmdline 2>/dev/null; then
+	QUICK=1
+fi
+if grep -q 'tarkin.inv_risky=1' /proc/cmdline 2>/dev/null; then
+	RISKY=1
+fi
+# Opt-in file on the FAT partition (root or inventory/). Presence alone enables
+# the extra debugfs summaries; raw register dumps stay excluded even then.
+for rf in "$MNT/ENABLE_RISKY.TXT" "$MNT/ENABLE_RISKY.txt" \
+          "$MNT/inventory/ENABLE_RISKY.TXT" "$MNT/inventory/ENABLE_RISKY.txt"; do
+	[ -f "$rf" ] && RISKY=1
+done
+if [ "$QUICK" -eq 1 ]; then
+	D1=2; D2=4; D3=6
+else
+	D1=5; D2=30; D3=90
+fi
+
+log() { printf '%s\n' "=== inventaire: $* ===" > /dev/console; printf '%s\n' "=== inventaire: $* ==="; }
+err() { printf '%s\n' "=== inventaire: ERREUR: $* ===" >&2; }
+
+sanitize_file() {
+	local f
+	f=$1
+	[ -f "$f" ] && [ -s "$f" ] || return 0
+	if [ -f "$AWK" ]; then
+		awk -f "$AWK" "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+	fi
+}
+
+RF=/bin/tarkin-readfile
+[ -x "$RF" ] || RF="$(dirname "$0")/tarkin-readfile"
+SC=/bin/tarkin-syscollect
+[ -x "$SC" ] || SC="$(dirname "$0")/tarkin-syscollect"
+
+# busybox 1.37 timeout: `timeout SECONDS CMD`
+TIMEOUT_BIN=
+command -v timeout >/dev/null 2>&1 && TIMEOUT_BIN=timeout
+
+copy_text() {
+	# $1 src $2 dst — skip denied names, unreadable, huge, or binary (except EDID).
+	local src dst base
+	src=$1; dst=$2
+	base=$(basename "$src")
+	denied_basename "$base" && return 0
+	[ -e "$src" ] || return 0
+	[ -f "$src" ] || return 0
+	[ -r "$src" ] || return 0
+	case "$src" in */vpd|*/vpd/*|*/tpm/*|*/tpmrm/*|/dev/mmcblk*|*/by-id/*) return 0 ;; esac
+	mkdir -p "$(dirname "$dst")"
+	case "$base" in
+		edid)
+			if [ -x "$RF" ]; then
+				"$RF" "$src" "$dst.edidbin" 65536 2 || { rm -f "$dst.edidbin"; return 0; }
+				od -An -tx1 "$dst.edidbin" > "$dst.hex" 2>/dev/null
+				rm -f "$dst.edidbin"
+			else
+				od -An -tx1 "$src" > "$dst.hex" 2>/dev/null
+			fi
+			sanitize_file "$dst.hex"
+			return 0 ;;
+	esac
+	if [ -x "$RF" ]; then
+		"$RF" "$src" "$dst" 1048576 2 || { rm -f "$dst"; return 0; }
+	else
+		dd if="$src" of="$dst" bs=4096 count=256 2>/dev/null || { rm -f "$dst"; return 0; }
+	fi
+	[ -f "$dst" ] || return 0
+	if tr -d '\000' < "$dst" | cmp -s - "$dst" 2>/dev/null; then
+		sanitize_file "$dst"
+	else
+		rm -f "$dst"
+	fi
+}
+
+# Child-process timeout around a debugfs/sysfs attribute read. A kernel hard
+# hang (bus stall) will still freeze the machine; call progress() first.
+copy_text_timeout() {
+	local src dst secs
+	src=$1; dst=$2; secs=${3:-3}
+	base=$(basename "$src")
+	denied_basename "$base" && return 0
+	[ -e "$src" ] && [ -f "$src" ] && [ -r "$src" ] || return 0
+	mkdir -p "$(dirname "$dst")"
+	if [ -n "$TIMEOUT_BIN" ] && [ -x "$RF" ]; then
+		"$TIMEOUT_BIN" "$secs" "$RF" "$src" "$dst" 1048576 "$secs" || { rm -f "$dst"; return 1; }
+	else
+		copy_text "$src" "$dst"
+		return 0
+	fi
+	[ -f "$dst" ] || return 1
+	if tr -d '\000' < "$dst" | cmp -s - "$dst" 2>/dev/null; then
+		sanitize_file "$dst"
+		return 0
+	fi
+	rm -f "$dst"
+	return 1
+}
+
+# Device-tree properties are C strings / cells and routinely contain NUL.
+# copy_text would discard them as "binary". Keep the raw bytes so dtc -I fs works.
+copy_dt_prop() {
+	local src dst base
+	src=$1; dst=$2
+	base=$(basename "$src")
+	denied_basename "$base" && return 0
+	[ -e "$src" ] || return 0
+	[ -f "$src" ] || return 0
+	[ -r "$src" ] || return 0
+	mkdir -p "$(dirname "$dst")"
+	if [ -x "$RF" ]; then
+		"$RF" "$src" "$dst" 1048576 2 || { rm -f "$dst"; return 0; }
+	else
+		dd if="$src" of="$dst" bs=4096 count=256 2>/dev/null || { rm -f "$dst"; return 0; }
+	fi
+}
+
+copy_link() {
+	local src dst
+	src=$1; dst=$2
+	[ -L "$src" ] || return 0
+	case "$dst" in *.link) ;; *) dst="$dst.link" ;; esac
+	mkdir -p "$(dirname "$dst")"
+	readlink "$src" > "$dst" 2>/dev/null || true
+}
+
+skip_tree() {
+	local _p
+	_p=$1
+	case "$_p" in
+		*/firmware/vpd|*/firmware/vpd/*|*/vpd|*/vpd/*) return 0 ;;
+		*/class/tpm|*/class/tpm/*|*/class/tpmrm|*/class/tpmrm/*) return 0 ;;
+		*/tpm[0-9]*|*/tpmrm[0-9]*|*/tpm/*|*/tpmrm/*) return 0 ;;
+		*/kernel/tracing|*/kernel/tracing/*|*/debug/tracing|*/debug/tracing/*) return 0 ;;
+		*/disk/by-id|*/disk/by-id/*) return 0 ;;
+	esac
+	return 1
+}
+
+is_dangerous_debugfs() {
+	# Raw MMIO / register dumps that can hard-hang the SoC if the
+	# block is unpowered. Never read, even in risky mode.
+	local p b
+	p=$1
+	b=$(basename "$p")
+	case "$b" in
+		registers|regs|clk_dump|clk_dump2|regdump|reg_dump|hwregs|dump_registers|dump_regs)
+			return 0 ;;
+	esac
+	case "$p" in
+		*/regmap/*/registers|*/regmap/*/range|*/pinctrl/*/registers|*/pinctrl/*/dump)
+			return 0 ;;
+		*/clk/*/*)
+			# per-clock directories often expose hardware rate/enable
+			# that touch CG registers. Only the top-level summaries
+			# (clk_summary) may be considered, and only in risky mode.
+			return 0 ;;
+		*/debug/clk/*/*) return 0 ;;
+		*/devfreq/*) return 0 ;;
+		*/mtk/*|*/debug/mtk/*) return 0 ;;
+	esac
+	return 1
+}
+
+collect_devdir() {
+	local dir out attr
+	dir=$1; out=$2
+	skip_tree "$dir" && return 0
+	mkdir -p "$out"
+	for attr in uevent modalias status name compatible vendor product manufacturer \
+	            idVendor idProduct bcdDevice speed devpath devnum busnum maxchild \
+	            bDeviceClass bInterfaceClass bNumInterfaces \
+	            waiting_for_supplier firmware_node of_node \
+	            power/runtime_status power/control \
+	            type uevent driver_override \
+	            vendor device class irq enable current_link_speed current_link_width \
+	            revision subsystem_vendor subsystem_device \
+	            of_node/compatible of_node/name of_node/status; do
+		[ -e "$dir/$attr" ] || continue
+		if [ -L "$dir/$attr" ]; then
+			copy_link "$dir/$attr" "$out/$attr"
+		elif [ -f "$dir/$attr" ]; then
+			copy_text "$dir/$attr" "$out/$attr"
+		fi
+	done
+	[ -L "$dir/driver" ] && copy_link "$dir/driver" "$out/driver"
+	[ -L "$dir/subsystem" ] && copy_link "$dir/subsystem" "$out/subsystem"
+	[ -L "$dir/device" ] && copy_link "$dir/device" "$out/device"
+	[ -L "$dir/of_node" ] && copy_link "$dir/of_node" "$out/of_node"
+}
+
+if [ ! -d "$MNT" ] || ! grep -q " $MNT " /proc/mounts 2>/dev/null; then
+	err "partition données non montée ($MNT). Lancez tarkin-mount-data d'abord. Aucune écriture."
+	exit 1
+fi
+srcdev=$(awk -v m="$MNT" '$2==m {print $1; exit}' /proc/mounts)
+case "$srcdev" in
+	/dev/mmcblk*|/dev/mmc*|/dev/nvme*)
+		err "refus d'écrire: $MNT est monté depuis $srcdev"
+		exit 1 ;;
+esac
+
+log "démarrage de la collecte v3 (délais ${D1}s/${D2}s/${D3}s, risky=$RISKY)"
+START_UP=$(cut -d. -f1 /proc/uptime)
+
+count=1
+if [ -f "$MNT/boot-count" ]; then
+	old=$(cat "$MNT/boot-count" 2>/dev/null || echo 0)
+	count=$((old + 1))
+fi
+printf '%s\n' "$count" > "$MNT/boot-count"
+ts=$(date -u +%Y%m%d-%H%M%SZ 2>/dev/null || true)
+case "$ts" in
+	1970*|"" ) ts=uptime-$(cut -d. -f1 /proc/uptime) ;;
+esac
+nn=$(printf '%04d' "$count")
+INV_BASE="boot-$nn-$ts"
+WORKDIR="/tmp/tarkin-inv-$$"
+OUT="$WORKDIR/$INV_BASE"
+INVDIR="$MNT/inventory"
+SECDIR="$INVDIR/$INV_BASE"
+mkdir -p "$OUT" "$INVDIR" "$SECDIR"
+printf '%s\n' "inventory/$INV_BASE (sections incrementales, v3)" > "$INVDIR/IN_PROGRESS"
+cp /bin/EXCLUSIONS.txt "$OUT/EXCLUSIONS.txt" 2>/dev/null || true
+# Keep the workdir on a crash so a later manual pack is possible; still try
+# to clean it on a normal exit.
+trap 'rm -rf "$WORKDIR"' EXIT
+
+progress() {
+	# $*: message. Always mirrored to console, appended to PROGRESS.TXT, synced.
+	local line now
+	now=$(cut -d. -f1 /proc/uptime)
+	line="$now $*"
+	printf '%s\n' "$line" | tee -a "$INVDIR/PROGRESS.TXT" > /dev/console
+	sync
+}
+
+flush_text() {
+	# Copy a already-sanitized text file onto the FAT section dir and sync.
+	local src dest
+	src=$1; dest=$2
+	[ -f "$src" ] || return 0
+	mkdir -p "$(dirname "$SECDIR/$dest")"
+	cp "$src" "$SECDIR/$dest" 2>/dev/null || return 0
+	sync
+}
+
+flush_tree() {
+	# Pack a subdirectory of $OUT as its own .tar.gz on the FAT partition.
+	local label sub dest
+	label=$1; sub=$2
+	[ -d "$OUT/$sub" ] || return 0
+	dest="$INVDIR/${INV_BASE}-${label}.tar.gz"
+	progress "archivage section $label"
+	if [ -x "$SC" ]; then
+		if ! "$SC" --tar "$OUT/$sub" | gzip -n > "$dest"; then
+			err "échec archive $label"
+			rm -f "$dest"
+			return 1
+		fi
+	else
+		# host / fallback: may break on ':' names, but QEMU/host only
+		(cd "$OUT" && tar -cf - "$sub") | gzip -n > "$dest" || true
+	fi
+	sync
+	printf '%s\n' "${INV_BASE}-${label}.tar.gz" >> "$INVDIR/${INV_BASE}-MANIFEST.TXT"
+	sync
+}
+
+{
+	echo "kernel: $(uname -a)"
+	echo "boot-count: $count"
+	echo "started: $(date -u 2>/dev/null || echo unknown)"
+	echo "uptime: $(cat /proc/uptime)"
+	echo "mount-source: $srcdev"
+	echo "partuuid: $DATA_PARTUUID"
+	echo "quick: $QUICK"
+	echo "risky: $RISKY"
+	echo "collector: v3-incremental"
+} > "$OUT/meta.txt"
+flush_text "$OUT/meta.txt" "00-meta.txt"
+progress "meta écrit (boot=$count risky=$RISKY)"
+
+mkdir -p /lib/firmware
+[ -w /sys/module/firmware_class/parameters/path ] && \
+	printf '%s' /lib/firmware > /sys/module/firmware_class/parameters/path 2>/dev/null || true
+if [ -w /sys/kernel/debug/dynamic_debug/control ]; then
+	echo 'module firmware_class +p' > /sys/kernel/debug/dynamic_debug/control 2>/dev/null || true
+fi
+
+# =====================================================================
+# Highest-value safe data first. Each block flushes to USB immediately.
+# =====================================================================
+
+# ----- 01 dmesg -----
+progress "étape 01 dmesg"
+mkdir -p "$OUT/dmesg"
+dmesg > "$OUT/dmesg/00-boot.txt" 2>/dev/null || cat /proc/kmsg > "$OUT/dmesg/00-boot.txt" 2>/dev/null || true
+sanitize_file "$OUT/dmesg/00-boot.txt"
+flush_text "$OUT/dmesg/00-boot.txt" "01-dmesg.txt"
+# Also refresh the incremental short name used after a hang.
+cp "$OUT/dmesg/00-boot.txt" "$INVDIR/DMESG.TXT" 2>/dev/null || true
+sync
+
+# ----- 02 USB summary (no serial) -----
+progress "étape 02 usb (vid/pid/class, sans série)"
+mkdir -p "$OUT/usb"
+{
+	echo "# USB devices (sysfs; serial attributes omitted)"
+	if [ -d /sys/bus/usb/devices ]; then
+		for d in /sys/bus/usb/devices/*; do
+			[ -e "$d" ] || continue
+			n=$(basename "$d")
+			# skip interface-only nodes without idVendor (still collect_devdir later)
+			vid=$(cat "$d/idVendor" 2>/dev/null || echo "")
+			pid=$(cat "$d/idProduct" 2>/dev/null || echo "")
+			cls=$(cat "$d/bDeviceClass" 2>/dev/null || echo "")
+			mfr=$(cat "$d/manufacturer" 2>/dev/null || echo "")
+			prd=$(cat "$d/product" 2>/dev/null || echo "")
+			spd=$(cat "$d/speed" 2>/dev/null || echo "")
+			drv=$(basename "$(readlink "$d/driver" 2>/dev/null)" 2>/dev/null || echo none)
+			if [ -n "$vid" ]; then
+				printf '%s idVendor=%s idProduct=%s class=%s speed=%s driver=%s manufacturer=%s product=%s\n' \
+					"$n" "$vid" "$pid" "$cls" "$spd" "$drv" "$mfr" "$prd"
+			fi
+			# interface classes
+			if [ -f "$d/bInterfaceClass" ]; then
+				ic=$(cat "$d/bInterfaceClass" 2>/dev/null || echo "")
+				printf '%s bInterfaceClass=%s driver=%s\n' "$n" "$ic" "$drv"
+			fi
+			collect_devdir "$d" "$OUT/usb/$n"
+		done
+	fi
+} > "$OUT/usb/summary.txt"
+sanitize_file "$OUT/usb/summary.txt"
+flush_text "$OUT/usb/summary.txt" "02-usb.txt"
+flush_tree "02-usb" "usb"
+
+# ----- 03 input -----
+progress "étape 03 input"
+mkdir -p "$OUT/input"
+[ -r /proc/bus/input/devices ] && copy_text /proc/bus/input/devices "$OUT/input/devices"
+if command -v evread >/dev/null 2>&1; then
+	# -t 0 is mandatory: without it, evread -c polls forever (v3 hang).
+	evread -c -t 0 > "$OUT/input/evread-caps.txt" 2>&1 || true
+	sanitize_file "$OUT/input/evread-caps.txt"
+fi
+ls -l /dev/input /sys/class/input 2>/dev/null > "$OUT/input/ls.txt" || true
+flush_text "$OUT/input/devices" "03-input-devices.txt"
+flush_text "$OUT/input/evread-caps.txt" "03-evread-caps.txt"
+# Optional 15 s live capture, skipped in --quick / tarkin.inv_quick=1 (QEMU).
+if command -v evread >/dev/null 2>&1 && [ "$QUICK" -eq 0 ]; then
+	progress "étape 03b capture evread 15 s"
+	printf '%s\n' "=== appuyez sur des touches / bougez le trackpad (15 s) ===" > /dev/console
+	printf '%s\n' "=== appuyez sur des touches / bougez le trackpad (15 s) ==="
+	evread -t 15 > "$OUT/input/evread-live.txt" 2>&1 || true
+	sanitize_file "$OUT/input/evread-live.txt"
+	flush_text "$OUT/input/evread-live.txt" "03-evread-live.txt"
+fi
+flush_tree "03-input" "input"
+
+# ----- 04 I2C (sysfs only, NEVER i2cdetect) -----
+progress "étape 04 i2c"
+mkdir -p "$OUT/i2c"
+if [ -d /sys/bus/i2c/devices ]; then
+	{
+		echo "# I2C adapters and declared devices (sysfs only, no probe/scan)"
+		for d in /sys/bus/i2c/devices/*; do
+			[ -e "$d" ] || continue
+			n=$(basename "$d")
+			name=$(cat "$d/name" 2>/dev/null || echo "?")
+			drv=$(basename "$(readlink "$d/driver" 2>/dev/null)" 2>/dev/null || echo none)
+			mod=$(cat "$d/modalias" 2>/dev/null || echo "")
+			printf '%s name=%s driver=%s modalias=%s\n' "$n" "$name" "$drv" "$mod"
+			collect_devdir "$d" "$OUT/i2c/$n"
+		done
+	} > "$OUT/i2c/summary.txt"
+	sanitize_file "$OUT/i2c/summary.txt"
+fi
+flush_text "$OUT/i2c/summary.txt" "04-i2c.txt"
+flush_tree "04-i2c" "i2c"
+
+# ----- 05 PCI -----
+progress "étape 05 pci"
+mkdir -p "$OUT/pci"
+if [ -d /sys/bus/pci/devices ]; then
+	{
+		echo "# PCI devices (sysfs)"
+		for d in /sys/bus/pci/devices/*; do
+			[ -e "$d" ] || continue
+			n=$(basename "$d")
+			ven=$(cat "$d/vendor" 2>/dev/null || echo "")
+			dev=$(cat "$d/device" 2>/dev/null || echo "")
+			cls=$(cat "$d/class" 2>/dev/null || echo "")
+			drv=$(basename "$(readlink "$d/driver" 2>/dev/null)" 2>/dev/null || echo none)
+			printf '%s vendor=%s device=%s class=%s driver=%s\n' "$n" "$ven" "$dev" "$cls" "$drv"
+			collect_devdir "$d" "$OUT/pci/$n"
+		done
+	} > "$OUT/pci/summary.txt"
+	sanitize_file "$OUT/pci/summary.txt"
+fi
+flush_text "$OUT/pci/summary.txt" "05-pci.txt"
+flush_tree "05-pci" "pci"
+
+# ----- 06 device-tree compatible list (no serial-number nodes) -----
+progress "étape 06 device-tree (liste compatible, sans nœuds série)"
+mkdir -p "$OUT/device-tree" "$OUT/dt-redacted"
+# /proc/device-tree is a symlink; BusyBox find does not follow it unless -L.
+DTROOT=/sys/firmware/devicetree/base
+[ -d "$DTROOT" ] || DTROOT=/proc/device-tree
+if [ -d "$DTROOT" ]; then
+	{
+		echo "# compatible + status for DT nodes (serial-number / vpd skipped)"
+		find -L "$DTROOT" -name compatible 2>/dev/null | while IFS= read -r p; do
+			dir=$(dirname "$p")
+			skip_tree "$dir" && continue
+			rel=${dir#$DTROOT}
+			rel=${rel#/}
+			base=$(basename "$dir")
+			# skip identifying nodes
+			case "$base" in
+				serial-number|serial_number|vpd|sku-id) # sku-id is a board rev, small; keep
+					;;
+			esac
+			case "$rel" in
+				*serial-number*|*serial_number*|*vpd*)
+					printf '%s\n' "$rel" >> "$OUT/dt-redacted/paths.txt"
+					continue ;;
+			esac
+			compat=$(tr '\0' ' ' < "$p" 2>/dev/null || echo "?")
+			stat=$(cat "$dir/status" 2>/dev/null || echo okay)
+			name=$(tr '\0' ' ' < "$dir/name" 2>/dev/null || echo "$base")
+			printf 'status=%s name=%s of=/%s compatible=%s\n' "$stat" "$name" "$rel" "$compat"
+		done
+	} > "$OUT/dt-compat.txt"
+	sanitize_file "$OUT/dt-compat.txt"
+fi
+flush_text "$OUT/dt-compat.txt" "06-dt-compat.txt"
+flush_text "$OUT/dt-redacted/paths.txt" "06-dt-redacted-paths.txt"
+
+# ----- 07 unbound / modalias without driver -----
+progress "étape 07 perifériques sans driver (modalias)"
+mkdir -p "$OUT/sys/summary"
+{
+	echo "# devices with a modalias and no bound driver"
+	find /sys/devices -name modalias -type f 2>/dev/null | while IFS= read -r m; do
+		dir=$(dirname "$m")
+		skip_tree "$dir" && continue
+		[ -e "$dir/driver" ] && continue
+		mod=$(tr -d '\n' < "$m" 2>/dev/null || true)
+		[ -n "$mod" ] || continue
+		printf '%s  %s\n' "${dir#/sys/devices/}" "$mod"
+	done
+} > "$OUT/sys/summary/unbound-modalias.txt" 2>/dev/null || true
+sanitize_file "$OUT/sys/summary/unbound-modalias.txt"
+flush_text "$OUT/sys/summary/unbound-modalias.txt" "07-unbound-modalias.txt"
+
+# ----- 08 firmware request log -----
+progress "étape 08 journal firmware"
+mkdir -p "$OUT/firmware"
+dmesg 2>/dev/null | grep -iE 'firmware|request_firmware|Direct firmware load|failed to load firmware|fw_file' > "$OUT/firmware/dmesg-firmware.txt" || true
+sanitize_file "$OUT/firmware/dmesg-firmware.txt"
+[ -d /sys/module/firmware_class ] && collect_devdir /sys/module/firmware_class/parameters "$OUT/firmware/parameters"
+flush_text "$OUT/firmware/dmesg-firmware.txt" "08-firmware.txt"
+flush_tree "08-firmware" "firmware"
+
+# ----- 09 /proc selected -----
+progress "étape 09 proc"
+mkdir -p "$OUT/proc"
+for f in cmdline cpuinfo interrupts iomem ioports devices modules version meminfo softirqs \
+         bus/input/devices filesystems swaps diskstats; do
+	[ -e "/proc/$f" ] && copy_text "/proc/$f" "$OUT/proc/$f"
+done
+[ -f /proc/config.gz ] && cp /proc/config.gz "$OUT/proc/config.gz"
+flush_tree "09-proc" "proc"
+
+# ----- 10 sysfs devices / bus / class (same collector as v2, then flush) -----
+progress "étape 10 sysfs /sys/devices (peut durer, écriture ensuite)"
+mkdir -p "$OUT/sys/devices" "$OUT/sys/bus" "$OUT/sys/class" "$OUT/sys/summary"
+if [ -x "$SC" ]; then
+	[ -d /sys/devices ] && { log "sysfs /sys/devices"; progress "sysfs /sys/devices"; "$SC" --sysfs /sys/devices "$OUT/sys/devices"; }
+	flush_tree "10a-sys-devices" "sys/devices"
+	[ -d /sys/bus ] && { log "sysfs /sys/bus"; progress "sysfs /sys/bus"; "$SC" --sysfs /sys/bus "$OUT/sys/bus"; }
+	flush_tree "10b-sys-bus" "sys/bus"
+	[ -d /sys/class ] && { log "sysfs /sys/class"; progress "sysfs /sys/class"; "$SC" --sysfs /sys/class "$OUT/sys/class"; }
+	flush_tree "10c-sys-class" "sys/class"
+else
+	log "tarkin-syscollect absent, collecte sysfs réduite"
+fi
+if [ -d /sys/bus ]; then
+	for bus in /sys/bus/*; do
+		[ -d "$bus" ] || continue
+		b=$(basename "$bus")
+		mkdir -p "$OUT/sys/bus/$b"
+		: > "$OUT/sys/bus/$b/unbound.txt"
+		if [ -d "$bus/devices" ]; then
+			for d in "$bus/devices/"*; do
+				[ -e "$d" ] || continue
+				name=$(basename "$d")
+				real=$(readlink -f "$d" 2>/dev/null || echo "$d")
+				skip_tree "$real" && continue
+				if [ ! -e "$d/driver" ] && [ ! -e "$real/driver" ]; then
+					printf '%s\n' "$name" >> "$OUT/sys/bus/$b/unbound.txt"
+				fi
+			done
+		fi
+		if [ -d "$bus/drivers" ]; then
+			for drv in "$bus/drivers/"*; do
+				[ -d "$drv" ] || continue
+				printf '%s\n' "$(basename "$drv")" >> "$OUT/sys/bus/$b/drivers.txt"
+			done
+		fi
+	done
+fi
+find "$OUT/sys/bus" -name unbound.txt -exec cat {} \; 2>/dev/null | sort -u > "$OUT/sys/summary/unbound-all.txt" || true
+flush_text "$OUT/sys/summary/unbound-all.txt" "10-unbound-all.txt"
+
+printf '%s\n' "voir 06-dt-compat.txt et, plus bas, device-tree/ (copie filtrée)" \
+	> "$OUT/sys/firmware-devicetree.README"
+
+# ----- 11 DRM / EDID -----
+progress "étape 11 drm / edid"
+mkdir -p "$OUT/drm"
+if [ -d /sys/class/drm ]; then
+	for c in /sys/class/drm/*; do
+		[ -e "$c" ] || continue
+		n=$(basename "$c")
+		mkdir -p "$OUT/drm/$n"
+		for a in status enabled modes dpms connector_id type edid; do
+			[ -e "$c/$a" ] || continue
+			if [ "$a" = edid ]; then
+				[ -s "$c/$a" ] && od -An -tx1 "$c/$a" > "$OUT/drm/$n/edid.hex" 2>/dev/null
+			else
+				copy_text "$c/$a" "$OUT/drm/$n/$a"
+			fi
+		done
+	done
+fi
+ls -l /sys/class/drm /sys/class/graphics 2>/dev/null > "$OUT/drm/ls.txt" || true
+flush_tree "11-drm" "drm"
+
+# ----- 12 buses + classes utiles -----
+progress "étape 12 spi/sdio/mmc/thermal/power/cros_ec"
+for bus in spi sdio; do
+	mkdir -p "$OUT/$bus"
+	if [ -d /sys/bus/$bus/devices ]; then
+		for d in /sys/bus/$bus/devices/*; do
+			[ -e "$d" ] || continue
+			collect_devdir "$d" "$OUT/$bus/$(basename "$d")"
+		done
+	fi
+	flush_tree "12-$bus" "$bus"
+done
+mkdir -p "$OUT/mmc"
+if [ -d /sys/class/mmc_host ]; then
+	for h in /sys/class/mmc_host/*; do
+		[ -e "$h" ] || continue
+		hn=$(basename "$h")
+		collect_devdir "$(readlink -f "$h")" "$OUT/mmc/$hn"
+		for card in "$h/"mmc*; do
+			[ -e "$card" ] || continue
+			collect_devdir "$(readlink -f "$card")" "$OUT/mmc/$(basename "$card")"
+		done
+	done
+fi
+flush_tree "12-mmc" "mmc"
+
+for cl in thermal power_supply hwmon iio remoteproc sound; do
+	mkdir -p "$OUT/$cl"
+	if [ -d /sys/class/$cl ]; then
+		for d in /sys/class/$cl/*; do
+			[ -e "$d" ] || continue
+			collect_devdir "$(readlink -f "$d" 2>/dev/null || echo "$d")" "$OUT/$cl/$(basename "$d")"
+			for a in temp type capacity present online in0_input temp1_input; do
+				[ -f "$d/$a" ] && copy_text "$d/$a" "$OUT/$cl/$(basename "$d")/$a"
+			done
+		done
+	fi
+	flush_tree "12-$cl" "$cl"
+done
+[ -d /proc/asound ] && find /proc/asound -type f 2>/dev/null | while IFS= read -r f; do
+	copy_text "$f" "$OUT/sound/proc/${f#/proc/asound/}"
+done
+if [ -d /sys/kernel/debug/asoc ]; then
+	# only text summaries, never register dumps
+	find /sys/kernel/debug/asoc -type f 2>/dev/null | while IFS= read -r f; do
+		is_dangerous_debugfs "$f" && continue
+		copy_text_timeout "$f" "$OUT/sound/asoc/${f#/sys/kernel/debug/asoc/}" 3 || true
+	done
+fi
+flush_tree "12-sound" "sound"
+
+mkdir -p "$OUT/cros_ec"
+if [ -d /sys/class/chromeos ]; then
+	for d in /sys/class/chromeos/*; do
+		[ -e "$d" ] || continue
+		collect_devdir "$(readlink -f "$d")" "$OUT/cros_ec/sys-$(basename "$d")"
+		for a in version build_info keyboard_backlight; do
+			[ -f "$d/$a" ] && copy_text "$d/$a" "$OUT/cros_ec/sys-$(basename "$d")/$a"
+		done
+	done
+fi
+# kbd backlight LED sysfs (path only + brightness/max, no serials)
+mkdir -p "$OUT/cros_ec/leds"
+for d in /sys/class/leds/*kbd* /sys/class/leds/*KBD* /sys/class/leds/*; do
+	[ -e "$d/brightness" ] || continue
+	n=$(basename "$d")
+	case "$n" in *flash*|*fwupd*|*update*) continue ;; esac
+	collect_devdir "$(readlink -f "$d" 2>/dev/null || echo "$d")" "$OUT/cros_ec/leds/$n"
+	for a in brightness max_brightness trigger; do
+		[ -f "$d/$a" ] && copy_text "$d/$a" "$OUT/cros_ec/leds/$n/$a"
+	done
+done
+flush_tree "12-cros_ec" "cros_ec"
+
+# ----- 13 full filtered DT copy + dtc (slower, after the useful summaries) -----
+progress "étape 13 copie filtrée de l'arbre matériel"
+# Prefer the real sysfs path so find descends (and use -L as a belt).
+DTROOT=/sys/firmware/devicetree/base
+[ -d "$DTROOT" ] || DTROOT=/proc/device-tree
+if [ -d "$DTROOT" ]; then
+	find -L "$DTROOT" -print 2>/dev/null | while IFS= read -r p; do
+		rel=${p#$DTROOT}
+		rel=${rel#/}
+		skip_tree "$p" && continue
+		case "$p" in */vpd|*/vpd/*) printf '%s\n' "$rel" >> "$OUT/dt-redacted/paths.txt"; continue ;; esac
+		if [ -d "$p" ]; then
+			mkdir -p "$OUT/device-tree/$rel"
+			continue
+		fi
+		base=$(basename "$p")
+		if denied_basename "$base"; then
+			printf '%s\n' "$rel" >> "$OUT/dt-redacted/properties.txt"
+			continue
+		fi
+		[ -z "$rel" ] && continue
+		copy_dt_prop "$p" "$OUT/device-tree/$rel"
+	done
+	if command -v dtc >/dev/null 2>&1; then
+		dtc -I fs -O dts -o "$OUT/device-tree.dts" "$OUT/device-tree" 2>"$OUT/device-tree.dts.err" || \
+			echo "dtc a échoué, voir device-tree.dts.err" > "$OUT/device-tree.dts"
+		sanitize_file "$OUT/device-tree.dts"
+	fi
+fi
+flush_text "$OUT/device-tree.dts" "13-device-tree.dts"
+flush_tree "13-device-tree" "device-tree"
+flush_tree "13-dt-redacted" "dt-redacted"
+
+# ----- 14 DT vs driver summary -----
+progress "étape 14 résumé DT / drivers"
+{
+	echo "# status=okay (or missing status) nodes: compatible and bound driver"
+	if [ -d /sys/firmware/devicetree/base ]; then
+		find /sys/devices -name of_node -type l 2>/dev/null | while IFS= read -r l; do
+			dir=$(dirname "$l")
+			skip_tree "$dir" && continue
+			compat=$(tr '\0' ' ' < "$dir/of_node/compatible" 2>/dev/null || echo "?")
+			stat=$(cat "$dir/of_node/status" 2>/dev/null || echo okay)
+			drv=$(basename "$(readlink "$dir/driver" 2>/dev/null)" 2>/dev/null || echo NONE)
+			of=$(readlink "$l" 2>/dev/null || echo "?")
+			printf 'status=%s driver=%s of=%s compatible=%s\n' "$stat" "$drv" "$of" "$compat"
+		done
+	fi
+} > "$OUT/summary-dt-drivers.txt" 2>/dev/null || true
+sanitize_file "$OUT/summary-dt-drivers.txt"
+flush_text "$OUT/summary-dt-drivers.txt" "14-summary-dt-drivers.txt"
+
+# =====================================================================
+# Safe debugfs only. Raw register dumps are never read.
+# =====================================================================
+progress "étape 15 debugfs sûr (pas de dumps registres, pas d'arbre clk)"
+DBG=/sys/kernel/debug
+mkdir -p "$OUT/debugfs"
+# Always-safe text summaries (software state, no MMIO expected).
+# gpio: pin labels from gpiolib
+# devices_deferred: pending probes
+# wakeup_sources / suspend_stats
+# dri/*/name,state,clients — not crtc register dumps
+# pinctrl pinmux-pins / pins — descriptor text, not "registers"
+# usb/ devices trees skipped here (already in sysfs USB)
+copy_safe_dbg() {
+	local src rel
+	src=$1
+	rel=${2:-${src#$DBG/}}
+	is_dangerous_debugfs "$src" && { echo "skip-dangerous $src" >> "$OUT/debugfs/SKIPPED.txt"; return 0; }
+	[ -e "$src" ] || return 0
+	progress "lecture debugfs $rel"
+	copy_text_timeout "$src" "$OUT/debugfs/$rel" 4 || echo "timeout-or-fail $rel" >> "$OUT/debugfs/SKIPPED.txt"
+}
+
+copy_safe_dbg "$DBG/devices_deferred" "devices_deferred"
+copy_safe_dbg "$DBG/gpio" "gpio"
+copy_safe_dbg "$DBG/wakeup_sources" "wakeup_sources"
+copy_safe_dbg "$DBG/suspend_stats" "suspend_stats"
+# pinctrl text only
+if [ -d "$DBG/pinctrl" ]; then
+	# Skip pins / pinconf-pins: mt8189-pinctrl floods
+	# "Not support field N for pin = X" (harmless, thousands of lines, ~40 s).
+	# ignore_loglevel on the cmdline would also ignore a lower console loglevel.
+	find "$DBG/pinctrl" -type f \( -name pinmux-pins -o -name pingroups \) 2>/dev/null | while IFS= read -r f; do
+		is_dangerous_debugfs "$f" && continue
+		copy_safe_dbg "$f"
+	done
+fi
+# dri clients/name/state only
+if [ -d "$DBG/dri" ]; then
+	find "$DBG/dri" -type f \( -name name -o -name state -o -name clients \) 2>/dev/null | while IFS= read -r f; do
+		is_dangerous_debugfs "$f" && continue
+		copy_safe_dbg "$f"
+	done
+fi
+# usb debugfs device descriptors are usually safe text; still skip *regs*
+if [ -d "$DBG/usb" ]; then
+	find "$DBG/usb" -type f 2>/dev/null | while IFS= read -r f; do
+		is_dangerous_debugfs "$f" && continue
+		case "$(basename "$f")" in devices|usbfs) copy_safe_dbg "$f" ;; esac
+	done
+fi
+
+# regulator_summary: may talk to the PMIC over SPMI. Usually OK, but do it
+# LAST among the default set, isolated, with a progress line.
+progress "étape 15b regulator_summary (dernier fichier sûr, accès PMIC possible)"
+if [ -e "$DBG/regulator/regulator_summary" ]; then
+	copy_safe_dbg "$DBG/regulator/regulator_summary" "regulator/regulator_summary"
+fi
+
+# pm_genpd_summary: on MediaTek scpsys this can resume a domain to read
+# state. Treated as RISKY (not collected by default).
+echo "policy: clk_summary/clk_dump/per-clock, regmap registers, pinctrl registers," >> "$OUT/debugfs/POLICY.txt"
+echo "devfreq, mtk raw dumps, pm_genpd_summary: skipped by default (hang risk)." >> "$OUT/debugfs/POLICY.txt"
+echo "regulator_summary: collected last in the default set (isolated)." >> "$OUT/debugfs/POLICY.txt"
+echo "pinctrl: pinmux-pins and pingroups only; pins/pinconf-pins skipped (log flood)." >> "$OUT/debugfs/POLICY.txt"
+echo "ENABLE_RISKY.TXT or tarkin.inv_risky=1 adds clk_summary, pm_genpd_summary," >> "$OUT/debugfs/POLICY.txt"
+echo "interconnect_summary. Raw registers/regs/clk_dump stay excluded." >> "$OUT/debugfs/POLICY.txt"
+echo "risky=$RISKY" >> "$OUT/debugfs/POLICY.txt"
+flush_text "$OUT/debugfs/POLICY.txt" "15-debugfs-policy.txt"
+
+if [ "$RISKY" -eq 1 ]; then
+	progress "étape 15c debugfs RISQUÉ (opt-in) — clk_summary, pm_genpd_summary"
+	[ -e "$DBG/clk/clk_summary" ] && copy_safe_dbg "$DBG/clk/clk_summary" "clk/clk_summary"
+	[ -e "$DBG/pm_genpd/pm_genpd_summary" ] && copy_safe_dbg "$DBG/pm_genpd/pm_genpd_summary" "pm_genpd/pm_genpd_summary"
+	[ -e "$DBG/pm_genpd/summary" ] && copy_safe_dbg "$DBG/pm_genpd/summary" "pm_genpd/summary"
+	[ -e "$DBG/interconnect/interconnect_summary" ] && copy_safe_dbg "$DBG/interconnect/interconnect_summary" "interconnect/interconnect_summary"
+else
+	progress "étape 15c debugfs risqué IGNORÉ (pas de ENABLE_RISKY.TXT ni tarkin.inv_risky=1)"
+	echo "skipped risky debugfs (clk_summary, pm_genpd_summary, interconnect_summary)" >> "$OUT/debugfs/SKIPPED.txt"
+fi
+# Record skipped EC command files (same as v2)
+if [ -d "$DBG/cros_ec" ]; then
+	mkdir -p "$OUT/debugfs/cros_ec"
+	for ecbase in cmd command reboot flashinfo flash_erase kbdflush console_flush; do
+		[ -e "$DBG/cros_ec/$ecbase" ] && printf '%s\n' "$ecbase" >> "$OUT/debugfs/cros_ec/SKIPPED.txt"
+	done
+fi
+flush_text "$OUT/debugfs/SKIPPED.txt" "15-debugfs-skipped.txt"
+flush_tree "15-debugfs" "debugfs"
+
+# ----- timed dmesg snapshots (clock starts at collector start; may be no-ops) -----
+sleep_until() {
+	local target label u0 now el left s
+	target=$1
+	label=$2
+	u0=$(cut -d. -f1 /proc/uptime)
+	while :; do
+		now=$(cut -d. -f1 /proc/uptime)
+		el=$((now - START_UP))
+		if [ "$el" -ge "$target" ]; then
+			break
+		fi
+		left=$((target - el))
+		log "en cours... t=${el}s, prochaine capture '${label}' dans ${left}s (ne retirez pas la clé)"
+		s=5
+		[ "$left" -lt 5 ] && s=$left
+		[ "$s" -gt 0 ] && sleep "$s"
+	done
+	dmesg > "$OUT/dmesg/$label" 2>/dev/null || true
+	sanitize_file "$OUT/dmesg/$label"
+	flush_text "$OUT/dmesg/$label" "dmesg-$label"
+	cp "$OUT/dmesg/$label" "$INVDIR/DMESG.TXT" 2>/dev/null || true
+	sync
+	log "capture dmesg $label enregistrée (t=${target}s)"
+	progress "capture dmesg $label"
+}
+sleep_until "$D1" "${D1}s.txt"
+sleep_until "$D2" "${D2}s.txt"
+sleep_until "$D3" "${D3}s.txt"
+
+grep -iE 'firmware|request_firmware|Direct firmware load|failed to load' "$OUT/dmesg/${D3}s.txt" \
+	> "$OUT/firmware/dmesg-firmware-${D3}s.txt" 2>/dev/null || true
+flush_text "$OUT/firmware/dmesg-firmware-${D3}s.txt" "08-firmware-${D3}s.txt"
+
+# ----- final combined archive (sections already on the stick) -----
+progress "filtre de confidentialité, archive combinée, sync"
+if [ -x "$SC" ]; then
+	"$SC" --sanitize "$OUT"
+else
+	find "$OUT" -type f 2>/dev/null | while IFS= read -r f; do
+		case "$f" in *.gz|*.hex) continue ;; *) sanitize_file "$f" ;; esac
+	done
+fi
+
+arch="$INVDIR/$INV_BASE.tar.gz"
+rm -f "$arch"
+if [ -x "$SC" ]; then
+	if ! "$SC" --tar "$OUT" | gzip -n > "$arch"; then
+		err "échec de l'archive tar.gz combinée (les sections individuelles sont déjà sur la clé)"
+	fi
+fi
+if [ -f "$arch" ]; then
+	asz=$(wc -c < "$arch" | tr -d ' ')
+	if [ -n "$asz" ] && [ "$asz" -ge 1024 ]; then
+		(cd "$INVDIR" && sha256sum "$INV_BASE.tar.gz" > "$INV_BASE.tar.gz.sha256") || true
+		printf '%s\n' "inventory/$INV_BASE.tar.gz" > "$INVDIR/LAST_ARCHIVE"
+	else
+		err "archive combinée trop petite ($asz) — se fier aux sections"
+		# still record a pointer to the section directory
+		printf '%s\n' "inventory/$INV_BASE" > "$INVDIR/LAST_ARCHIVE"
+	fi
+else
+	printf '%s\n' "inventory/$INV_BASE" > "$INVDIR/LAST_ARCHIVE"
+fi
+sync
+rm -f "$INVDIR/IN_PROGRESS"
+rm -rf "$WORKDIR"
+trap - EXIT
+
+sz=0
+[ -f "$arch" ] && sz=$(wc -c < "$arch" | tr -d ' ')
+progress "INVENTAIRE TERMINE"
+log "INVENTAIRE TERMINE"
+printf '%s\n' "===================================================="
+printf '%s\n' " INVENTAIRE TERMINE — vous pouvez retirer la clé"
+printf '%s\n' " Sections: /mnt/data/inventory/$INV_BASE/ et ${INV_BASE}-*.tar.gz"
+printf '%s\n' " Archive combinée: /mnt/data/inventory/$INV_BASE.tar.gz ($sz octets)"
+printf '%s\n' " Journal: /mnt/data/inventory/PROGRESS.TXT"
+printf '%s\n' " Vous pouvez retirer la clé USB en sécurité."
+printf '%s\n' " Si l'écran est noir : 5 clignotements de la lumière du clavier, ou 2 minutes écoulées."
+printf '%s\n' "===================================================="
+tarkin-signal-done || true
+exit 0

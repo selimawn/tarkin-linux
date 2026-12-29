@@ -1,0 +1,4 @@
+# Let NetworkManager own the interfaces (Wi-Fi profile is a system connection).
+network:
+  version: 2
+  renderer: NetworkManager

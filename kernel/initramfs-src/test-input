@@ -1,0 +1,35 @@
+#!/bin/sh
+# List input devices and optionally print events (wrapper around evread).
+# Usage: test-input          — liste les /dev/input/event* et leur nom
+#        test-input -c       — capacités (evread -c -t 0)
+#        test-input -t [N]   — capture N secondes (défaut 10)
+set -u
+echo "=== /proc/bus/input/devices ==="
+cat /proc/bus/input/devices 2>/dev/null || echo "(absent)"
+echo
+echo "=== /dev/input/event* ==="
+found=0
+for ev in /dev/input/event*; do
+	[ -e "$ev" ] || continue
+	found=1
+	base=$(basename "$ev")
+	name=?
+	# sysfs: /sys/class/input/eventN/device/name
+	[ -r "/sys/class/input/$base/device/name" ] && name=$(cat "/sys/class/input/$base/device/name")
+	printf '%s  name=%s\n' "$ev" "$name"
+done
+if [ "$found" -eq 0 ]; then
+	echo "aucun nœud /dev/input/event*"
+fi
+echo
+echo "Commandes: evread -c -t 0 (capacités, sans attendre)"
+echo "           evread -t 10  (capturer 10 s de touches / trackpad)"
+echo "           evread        (événements en continu, Ctrl+C pour arrêter)"
+case "${1:-}" in
+	-c) evread -c -t 0 ;;
+	-t) evread -t "${2:-10}" ;;
+	listen) evread -t "${2:-10}" ;;
+	"") ;;
+	*) evread "$@" ;;
+esac
+exit 0

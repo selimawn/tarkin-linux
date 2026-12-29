@@ -1,0 +1,47 @@
+name: Build Tarkin kernel
+on:
+  workflow_dispatch:
+  push:
+    tags: ['tarkin-v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build kernel, DTBs, modules and initramfs
+        run: |
+          docker build -t tarkin-kernel-builder build
+          docker run --rm --tmpfs /work/.secrets:ro \
+            -v "$PWD:/work" -v tarkin-kernel-work:/w \
+            -e KERNEL_TREE=installer-6.6.147 tarkin-kernel-builder bash -ec '
+              bash installer/build/kernel.sh
+              bash build/export-kernel.sh
+            '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tarkin-kernel-arm64
+          path: out/kernel-release/
+          if-no-files-found: error
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/tarkin-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tarkin-kernel-arm64
+          path: release
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd release
+          sha256sum --check SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

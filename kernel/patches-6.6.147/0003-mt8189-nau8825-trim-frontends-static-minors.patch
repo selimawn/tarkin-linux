@@ -1,0 +1,98 @@
+From 6e8ae50caf237140273ef78da9335554a05e1996 Mon Sep 17 00:00:00 2001
+From: Tarkin rebase <bot@git.selimawn.me>
+Date: Wed, 11 Nov 2026 19:52:50 +0000
+Subject: [PATCH] ASoC: mt8189: trim FE DAI links under static ALSA minors
+
+---
+ sound/soc/mediatek/mt8189/mt8189-nau8825.c | 68 ++++++++++++++++++++++
+ 1 file changed, 68 insertions(+)
+
+diff --git a/sound/soc/mediatek/mt8189/mt8189-nau8825.c b/sound/soc/mediatek/mt8189/mt8189-nau8825.c
+index 5cd9bce..a8471db 100644
+--- a/sound/soc/mediatek/mt8189/mt8189-nau8825.c
++++ b/sound/soc/mediatek/mt8189/mt8189-nau8825.c
+@@ -1093,6 +1093,65 @@ static const char *const mt8189_compat_rt5682i[] = { "realtek,rt5682", "realtek,
+ static const char *const mt8189_compat_es8326[] = { "everest,es8326", NULL };
+ static const char *const mt8189_compat_cs35l41[] = { "cirrus,cs35l41", NULL };
+ 
++/*
++ * This kernel is built without CONFIG_SND_DYNAMIC_MINORS. Static ALSA minors
++ * reserve only 8 PCM devices per card (SNDRV_MINOR_PCMS): playback uses
++ * minors 16-23, capture 24-31 (see include/sound/minors.h). The generic
++ * MT8189 machine driver exposes 31 frontend DAI links. Creating them
++ * succeeds; snd_card_register then fails with -EBUSY when
++ * snd_register_device() computes minor = SNDRV_MINOR(card, type + dev)
++ * and PCM #8 playback (minor 16+8=24) collides with the capture range.
++ *
++ * Keep the first 8 frontends (DL0, DL1, UL0, UL1, UL2, HDMI, DL2, DL3)
++ * plus every no_pcm backend. With DYNAMIC_MINORS this trim is skipped.
++ */
++#ifndef CONFIG_SND_DYNAMIC_MINORS
++#define MT8189_STATIC_MAX_FE_PCMS 8
++
++static int mt8189_trim_frontend_dai_links(struct snd_soc_card *card)
++{
++	struct snd_soc_dai_link *in, *kept, *out;
++	int i, n = 0, fe = 0;
++
++	for_each_card_prelinks(card, i, in) {
++		if (!in->no_pcm) {
++			if (fe >= MT8189_STATIC_MAX_FE_PCMS)
++				continue;
++			fe++;
++		}
++		n++;
++	}
++
++	if (n == card->num_links)
++		return 0;
++
++	kept = devm_kcalloc(card->dev, n, sizeof(*kept), GFP_KERNEL);
++	if (!kept)
++		return -ENOMEM;
++
++	fe = 0;
++	out = kept;
++	for_each_card_prelinks(card, i, in) {
++		if (!in->no_pcm) {
++			if (fe >= MT8189_STATIC_MAX_FE_PCMS) {
++				dev_info(card->dev, "drop FE DAI link %s (static minors, max %d PCMs)\n",
++					 in->name, MT8189_STATIC_MAX_FE_PCMS);
++				continue;
++			}
++			fe++;
++		}
++		*out++ = *in;
++	}
++
++	dev_info(card->dev,
++		 "trimmed DAI links %d -> %d (%d frontends; static ALSA minors allow %d PCM devices)\n",
++		 card->num_links, n, fe, MT8189_STATIC_MAX_FE_PCMS);
++	card->dai_link = kept;
++	card->num_links = n;
++	return 0;
++}
++#endif
++
+ static int mt8189_nau8825_soc_card_probe(struct mtk_soc_card_data *soc_card_data, bool legacy)
+ {
+ 	struct snd_soc_card *card = soc_card_data->card_data->card;
+@@ -1107,6 +1166,15 @@ static int mt8189_nau8825_soc_card_probe(struct mtk_soc_card_data *soc_card_data
+ 
+ 	dev_dbg(card->dev, "%s(), legacy: %d\n", __func__, legacy);
+ 
++#ifndef CONFIG_SND_DYNAMIC_MINORS
++	{
++		int ret = mt8189_trim_frontend_dai_links(card);
++
++		if (ret)
++			return ret;
++	}
++#endif
++
+ 	for_each_card_prelinks(card, i, dai_link) {
+ 		if (mt8189_link_is(dai_link, "TDM_DPTX_BE")) {
+ 			if (!mt8189_codec_is_dummy(dai_link))
+-- 
+2.47.3
+

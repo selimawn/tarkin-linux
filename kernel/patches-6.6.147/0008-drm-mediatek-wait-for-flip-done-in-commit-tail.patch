@@ -1,0 +1,95 @@
+From 00c9ed84f47f36dd3e9651fd25a540bd6c8a91c4 Mon Sep 17 00:00:00 2001
+From: Fei Shao <fshao@chromium.org>
+Date: Wed, 23 Sep 2026 16:35:22 +0800
+Subject: [PATCH] BACKPORT: CHROMIUM: drm/mediatek: Wait for flip_done in mtk_atomic_commit_tail
+
+mtk_atomic_commit_tail() delays drm_atomic_helper_commit_hw_done() until
+after vblank and mtk_crtc_atomic_commit_complete(). This blocks
+swap_state() for subsequent commits and serializes frame submission,
+causing severe UI latency regressions.
+
+Align mtk_atomic_commit_tail() with standard DRM helpers:
+- Signal hw_done right after committing planes to unblock pipelining and
+  async cursor updates.
+- Wait on per-commit flip_done. Since CMDQ signals flip_done in
+  ddp_cmdq_cb(), this prevents early plane cleanup and ensures blocking
+  commits do not return prematurely.
+
+Fixes: fb5342e6a9d1 ("CHROMIUM: drm/mediatek: Fix CMDQ completion wait for atomic commits")
+
+BUG=b:564180614
+TEST=Build and deploy on Hylia
+TEST=tast run $IP ui.TabSwitchPerf video.PlayDRM.* video.Play.*
+UPSTREAM-TASK=b:535451248
+
+Change-Id: Ib4addfc8c6996477e3cfbed474b88cba3a70b6ec
+Signed-off-by: Fei Shao <fshao@chromium.org>
+Reviewed-on: https://chromium-review.googlesource.com/c/chromiumos/third_party/kernel/+/8451842
+Reviewed-by: Hsin-Te Yuan <yuanhsinte@chromium.org>
+Reviewed-by: Tzung-Bi Shih <tzungbi@chromium.org>
+(backported from chromeos-6.6 commit 00c9ed84f47f, merged 2026-10-02,
+ after bedb975. Hunk identical; only the line offset differs.)
+Tarkin: the old tail waited 500 ms on every CRTC of the state, including
+ the inactive CRTC 1 (no CMDQ packet ever sent) -> 41x per boot
+ "[drm] CRTC 1: CMDQ completion timeout after 500ms". For a CRTC that
+ stays off, drm_atomic_helper_setup_commit() completes flip_done at once.
+---
+diff --git a/drivers/gpu/drm/mediatek/mtk_drm_drv.c b/drivers/gpu/drm/mediatek/mtk_drm_drv.c
+--- a/drivers/gpu/drm/mediatek/mtk_drm_drv.c
++++ b/drivers/gpu/drm/mediatek/mtk_drm_drv.c
+@@ -46,47 +46,25 @@
+  * mtk_atomic_commit_tail - Custom atomic commit tail for MediaTek DRM
+  * @state: atomic state
+  *
+- * This function extends the standard atomic commit tail to wait for CMDQ
+- * (GCE) completion. The standard drm_atomic_helper_wait_for_vblanks() only
+- * waits for one vblank interrupt, but CMDQ may take more than 1 vblank to
+- * complete hardware updates. We must wait for CMDQ callback before marking
+- * hardware as done to prevent EBUSY errors on subsequent pageflips.
++ * Like drm_atomic_helper_commit_tail_rpm(), but waits for flip_done instead of
++ * vblanks. With CMDQ, flip_done is signaled from ddp_cmdq_cb() after GCE
++ * execution completes. Waiting on it ensures:
++ * 1. Old framebuffers are retained until GCE finishes applying the new config.
++ * 2. Blocking commits do not return early, preventing subsequent nonblocking
++ *    commits from hitting -EBUSY in stall_checks().
+  */
+ static void mtk_atomic_commit_tail(struct drm_atomic_state *state)
+ {
+ 	struct drm_device *dev = state->dev;
+-	struct drm_crtc *crtc;
+-	struct drm_crtc_state *new_crtc_state;
+-	int i;
+ 
+-	/* Standard atomic commit sequence */
+ 	drm_atomic_helper_commit_modeset_disables(dev, state);
+ 	drm_atomic_helper_commit_modeset_enables(dev, state);
+ 	drm_atomic_helper_commit_planes(dev, state,
+ 					DRM_PLANE_COMMIT_ACTIVE_ONLY);
+ 
+-	/* Wait for one vblank (standard behavior) */
+-	drm_atomic_helper_wait_for_vblanks(dev, state);
+-
+-#if IS_REACHABLE(CONFIG_MTK_CMDQ)
+-	/*
+-	 * MTK-specific: Wait for CMDQ completion
+-	 * CMDQ executes asynchronously on GCE hardware and may take multiple
+-	 * vblanks to complete. We must wait for the callback before declaring
+-	 * hardware done.
+-	 */
+-	for_each_new_crtc_in_state(state, crtc, new_crtc_state, i)
+-		mtk_crtc_atomic_commit_complete(crtc);
+-#endif
+-
+-	/*
+-	 * Mark hardware as done only after CMDQ completion.
+-	 * This ensures subsequent operations won't see stale busy state.
+-	 * Must be called before cleanup_planes as it's unsafe to touch
+-	 * new_crtc_state after hw_done.
+-	 */
++	drm_atomic_helper_fake_vblank(state);
+ 	drm_atomic_helper_commit_hw_done(state);
+-
++	drm_atomic_helper_wait_for_flip_done(dev, state);
+ 	drm_atomic_helper_cleanup_planes(dev, state);
+ }
+ 

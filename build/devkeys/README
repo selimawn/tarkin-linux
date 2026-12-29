@@ -1,0 +1,7 @@
+Chrome OS *developer* test keys from vboot_reference (tests/devkeys).
+These are Google's well-known public devkeys, used to sign a USB
+KERN-A that Depthcharge will accept when the firmware is in developer
+mode with dev_boot_signed_only=0. They are not machine secrets and
+must never be replaced by production or device-private keys.
+
+Needed files: kernel.keyblock, kernel_data_key.vbprivk, kernel_subkey.vbpubk.

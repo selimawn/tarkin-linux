@@ -1,0 +1,135 @@
+#!/bin/sh
+# First-boot: grow the Debian root partition to the end of its disk, then
+# resize the ext4 filesystem.
+# USB mode (default): refuses anything that is not the USB disk identified by
+# the Tarkin ROOT PARTUUID; never touches mmcblk*.
+# eMMC install mode (kernel cmdline tarkin.media=emmc tarkin.root=<PARTUUID>,
+# only in the eMMC image): grows that partition on the built-in eMMC user
+# area (mmcblkN, never bootX/rpmb), and nothing else.
+set -eu
+ROOT_PARTUUID="7a2c1f10-7a6b-4e1d-9c1e-74a7b1e2a004"
+MEDIA=usb
+for arg in $(cat /proc/cmdline); do
+	case "$arg" in
+		tarkin.media=emmc) MEDIA=emmc ;;
+		tarkin.root=*) CMD_ROOT=${arg#tarkin.root=} ;;
+	esac
+done
+if [ "$MEDIA" = emmc ]; then
+	[ -n "${CMD_ROOT:-}" ] || { echo "tarkin-growroot: tarkin.root= absent" >&2; exit 1; }
+	ROOT_PARTUUID=$CMD_ROOT
+fi
+STAMP=/var/lib/tarkin/growroot-done
+if [ -f "$STAMP" ]; then
+	exit 0
+fi
+
+uuid=$(printf '%s' "$ROOT_PARTUUID" | tr 'A-Z' 'a-z')
+link="/dev/disk/by-partuuid/$uuid"
+if [ ! -e "$link" ]; then
+	echo "tarkin-growroot: PARTUUID=$uuid introuvable" >&2
+	exit 1
+fi
+node=$(readlink -f "$link")
+base=$(basename "$node")
+# Must be the filesystem we are running on.
+if [ "$(findmnt -no SOURCE / 2>/dev/null)" != "$node" ]; then
+	echo "tarkin-growroot: $node n'est pas la racine montée" >&2
+	exit 1
+fi
+
+if [ "$MEDIA" = emmc ]; then
+	case "$base" in
+		mmcblk[0-9]p[0-9]|mmcblk[0-9]p[0-9][0-9]) ;;
+		*) echo "tarkin-growroot: refus $node (pas une partition eMMC)" >&2; exit 1 ;;
+	esac
+	disk=${base%p*}
+	part=$(cat "/sys/class/block/$base/partition")
+	path=$(readlink -f "/sys/class/block/$disk" || true)
+	case "$path" in
+		*/mmc_host/*) ;;
+		*) echo "tarkin-growroot: refus sysfs $path" >&2; exit 1 ;;
+	esac
+	if [ "$(cat "/sys/class/block/$disk/device/type" 2>/dev/null)" != MMC ] \
+		|| [ "$(cat "/sys/class/block/$disk/removable" 2>/dev/null)" != 0 ]; then
+		echo "tarkin-growroot: $disk n'est pas une eMMC interne" >&2
+		exit 1
+	fi
+	echo "tarkin-growroot: eMMC $disk partition $part ($node) — agrandissement"
+	if command -v sgdisk >/dev/null 2>&1; then
+		# Image written to a larger disk: move the backup GPT to the end first.
+		sgdisk -e "/dev/$disk" >/dev/null 2>&1 || true
+	fi
+	set +e
+	growpart "/dev/$disk" "$part"
+	gr=$?
+	set -e
+	if [ "$gr" -eq 2 ]; then
+		echo "tarkin-growroot: growpart a échoué" >&2
+		exit 1
+	fi
+	resize2fs "$node"
+	mkdir -p /var/lib/tarkin
+	date -u +%Y-%m-%dT%H:%M:%SZ > "$STAMP"
+	echo "tarkin-growroot: terminé"
+	exit 0
+fi
+
+case "$base" in
+	mmcblk*|mmc*|nvme*|loop*|ram*|zram*|dm-*|md*|mtd*|nbd*)
+		echo "tarkin-growroot: refus $node (périphérique interne/interdit)" >&2
+		exit 1 ;;
+esac
+
+if [ ! -r "/sys/class/block/$base/partition" ]; then
+	echo "tarkin-growroot: $node n'est pas une partition" >&2
+	exit 1
+fi
+part=$(cat "/sys/class/block/$base/partition")
+# Parent disk: sda2 -> sda, nvme0n1p2 would be nvme (already refused)
+case "$base" in
+	*[0-9]p[0-9]*) disk=${base%p*} ;;
+	*) disk=${base%"$part"} ;;
+esac
+# strip trailing p if we had foo1 style... sda2 -> sda (disk=${base%$part})
+case "$disk" in
+	mmcblk*|nvme*|loop*|md*)
+		echo "tarkin-growroot: refus disque parent $disk" >&2
+		exit 1 ;;
+esac
+
+path=$(readlink -f "/sys/class/block/$disk" || true)
+case "$path" in
+	*/mmcblk*|*/mmc_*|*/mmc/*|*nvme*)
+		echo "tarkin-growroot: refus sysfs $path" >&2
+		exit 1 ;;
+esac
+usb=0
+case "$path" in
+	*/usb[0-9]*|*/usb/*|*/usb-storage*|*/xhci*|*/dwc3*|*/ehci*|*/ohci*|*/uhci*|*.usb/*|*/usb@*|*/udc/*)
+		usb=1 ;;
+esac
+if [ "$usb" -ne 1 ]; then
+	echo "tarkin-growroot: $disk n'est pas un USB (sysfs $path)" >&2
+	exit 1
+fi
+
+echo "tarkin-growroot: USB $disk partition $part ($node) — agrandissement"
+if command -v growpart >/dev/null 2>&1; then
+	# growpart exits 1 when already at max size; 0 on growth; 2 on error
+	set +e
+	growpart "/dev/$disk" "$part"
+	gr=$?
+	set -e
+	if [ "$gr" -eq 2 ]; then
+		echo "tarkin-growroot: growpart a échoué" >&2
+		exit 1
+	fi
+else
+	echo "tarkin-growroot: growpart absent, on tente resize2fs seul" >&2
+fi
+
+resize2fs "$node"
+mkdir -p /var/lib/tarkin
+date -u +%Y-%m-%dT%H:%M:%SZ > "$STAMP"
+echo "tarkin-growroot: terminé"

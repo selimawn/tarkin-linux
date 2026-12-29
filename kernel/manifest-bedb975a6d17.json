@@ -1,0 +1,10 @@
+{
+  "kernel_commit": "bedb975a6d172e9355dde29d7d6a30fb563e061b",
+  "kernel_release": "6.6.147-tarkin-diag",
+  "kernel_release_note": "uname expected after build: 6.6.147-tarkin-diag (LOCALVERSION remains -tarkin-diag)",
+  "source_url": "https://chromium.googlesource.com/chromiumos/third_party/kernel/+archive/bedb975a6d172e9355dde29d7d6a30fb563e061b.tar.gz",
+  "source_archive_sha256_note": "googlesource +archive gzip is not bit-identical across downloads; do not pin this.",
+  "source_tree_sha256": "b5edeec8de5d192ccb01157349616ddaa7ade9dc1f94d296981b9bed80708563",
+  "source_tree_files": 84475,
+  "pins_to_chromeos_running": "6.6.147-09661-gbedb975a6d17"
+}

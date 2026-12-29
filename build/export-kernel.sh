@@ -1,0 +1,31 @@
+#!/bin/bash
+# Called in the native ARM64 builder after installer/build/kernel.sh.
+set -euo pipefail
+cd /work
+export TARKIN_WORK=/w TARKIN_OUT_NAME="${KERNEL_TREE:?}" KERNEL_REF=bedb975a6d172e9355dde29d7d6a30fb563e061b
+REPO=/work
+. build/lib.sh
+
+export_dir=/work/out/kernel-release
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$export_dir" "$stage/dtbs" "$stage/modules" "$stage/firmware/mediatek/mt8189"
+cp "$KOUT_IMG/Image" "$KOUT_IMG/initramfs.cpio.gz" "$stage/"
+cp "$KOUT/.config" "$stage/kernel.config"
+cp "$REPO_OUT/patch-status.txt" "$stage/"
+cp "$KOUT"/arch/arm64/boot/dts/mediatek/*.dtb "$KOUT"/arch/arm64/boot/dts/mediatek/*.dtbo "$stage/dtbs/"
+make -C "$KSRC" O="$KOUT" ARCH=arm64 INSTALL_MOD_PATH="$stage/modules" INSTALL_MOD_STRIP=1 modules_install
+find "$stage/modules" -type l \( -name build -o -name source \) -delete
+# Export the corrected SCP data without treating it as system firmware to flash.
+scp_image="$stage/firmware/mediatek/mt8189/scp.img"
+python3 tools/scp/patch-scp-hevc.py "$SCP_FW_DL" "$scp_image"
+echo "$SCP_FW_PATCHED_SHA256  $scp_image" | sha256sum --check
+cp firmware/LICENCE.mediatek "$stage/firmware/"
+make -s -C "$KSRC" O="$KOUT" ARCH=arm64 kernelrelease > "$stage/kernel-release.txt"
+tar -C "$stage" -cJf "$export_dir/tarkin-kernel-arm64.tar.xz" .
+tar -cJf "$export_dir/tarkin-distributions.tar.xz" installer/distros/nixos/configuration.nix \
+  installer/build/{nixos,nix-env,ubuntu,base,payloads}.sh installer/distros/ubuntu/ installer/distros/debian/
+cp installer/distributions.json "$export_dir/tarkin-distributions.json"
+cp "$stage/kernel-release.txt" "$export_dir/"
+cd "$export_dir"
+sha256sum tarkin-kernel-arm64.tar.xz tarkin-distributions.tar.xz tarkin-distributions.json kernel-release.txt > SHA256SUMS

@@ -1,0 +1,44 @@
+#!/bin/sh
+# ChromeOS VT2: sudo sh /path/to/tarkin-boot once
+# Tarkin Linux: sudo tarkin-boot chromeos
+# The Skywalker v3 firmware reservations in 13 and 14 must never be reused.
+set -eu
+fail() { echo "$*" >&2; exit 1; }
+disk=/dev/mmcblk0
+case "${1:-}" in status|chromeos|once|linux) ;; *) fail "Usage: tarkin-boot status|once|linux|chromeos" ;; esac
+[ "$(id -u)" = 0 ] || fail "Droits administrateur requis."
+[ -b "$disk" ] && [ "$(cat /sys/block/mmcblk0/device/type)" = MMC ] &&
+    [ "$(cat /sys/block/mmcblk0/removable)" = 0 ] || fail "eMMC interne absente."
+field() { cgpt show -i "$1" "-$2" "$disk" | tr '[:upper:]' '[:lower:]'; }
+kernel=fe3a2a5d-4f32-41a7-b725-accc3285a309
+# Older Tarkin dual installs used 13–15. Detect those only by the exact GUID.
+slot=15
+if [ "$(field 13 u)" = 7a2c1f10-7a6b-4e1d-9c1e-74a7b1e2b001 ]; then slot=13; fi
+[ "$(field "$slot" u)" = 7a2c1f10-7a6b-4e1d-9c1e-74a7b1e2b001 ] &&
+    [ "$(field "$slot" t)" = "$kernel" ] && [ "$(field "$slot" l)" = tarkin-kern ] &&
+    [ "$(field "$((slot+2))" u)" = 7a2c1f10-7a6b-4e1d-9c1e-74a7b1e2b004 ] ||
+    fail "Installation Tarkin en double démarrage introuvable."
+[ "$(field 2 l)" = kern-a ] && [ "$(field 4 l)" = kern-b ] &&
+    [ "$(field 2 t)" = "$kernel" ] && [ "$(field 4 t)" = "$kernel" ] ||
+    fail "Partitions ChromeOS inattendues."
+valid=0
+for n in 2 4; do
+    if [ "$(field "$n" P)" -gt 0 ] && [ "$(field "$n" S)" = 1 ]; then valid=1; fi
+done
+[ "$valid" = 1 ] || fail "Aucun noyau ChromeOS confirmé."
+case "$1" in
+    chromeos) cgpt add -i "$slot" -P 0 -S 0 -T 0 "$disk" ;;
+    once|linux)
+        # Keep the A/B order even if ChromeOS already uses the maximum.
+        if [ "$(field 2 P)" = 15 ] || [ "$(field 4 P)" = 15 ]; then
+            cgpt prioritize -P 14 "$disk"
+        fi
+        if [ "$1" = once ]; then
+            cgpt add -i "$slot" -P 15 -T 1 -S 0 "$disk"
+        else
+            cgpt add -i "$slot" -P 15 -T 0 -S 1 "$disk"
+        fi ;;
+esac
+for n in 2 4 "$slot"; do
+    echo "$(field "$n" l)  priorité=$(field "$n" P)  essais=$(field "$n" T)  confirmé=$(field "$n" S)"
+done

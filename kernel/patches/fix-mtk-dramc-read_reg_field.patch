@@ -1,0 +1,51 @@
+--- a/drivers/memory/mediatek/mtk-dramc.c	2026-11-09 09:47:33.530066465 +0100
++++ b/drivers/memory/mediatek/mtk-dramc.c	2026-11-09 09:47:33.530066465 +0100
+@@ -44,37 +44,20 @@
+ #define APHY_ARDLL1_CK_EN	GENMASK(0, 0)
+ #define APHY_B0_TX0_SER_MODE	GENMASK(4, 3)
+ 
+-static unsigned int read_reg_field(void __iomem *base, unsigned int offset, const int mask)
++static unsigned int read_reg_field(void __iomem *base, unsigned int offset, unsigned int mask)
+ {
+ 	unsigned int val = readl(base + offset);
+ 
+-	// return FIELD_GET(mask, val);
+-	switch(mask) {
+-		case DPHY_DVFS_SHU_LV:
+-			return FIELD_GET(DPHY_DVFS_SHU_LV, val);
+-			break;
+-		case DPHY_DVFS_PLL_SEL:
+-			return FIELD_GET(DPHY_DVFS_PLL_SEL, val);
+-			break;
+-		case APHY_PLL2_SDMPCW:
+-			return FIELD_GET(APHY_PLL2_SDMPCW, val);
+-			break;
+-		case APHY_PLL3_POSDIV:
+-			return FIELD_GET(APHY_PLL3_POSDIV, val);
+-			break;
+-		case APHY_PLL4_FBKSEL:
+-			return FIELD_GET(APHY_PLL4_FBKSEL, val);
+-			break;
+-		case APHY_ARPI0_SOPEN:
+-			return FIELD_GET(APHY_ARPI0_SOPEN, val);
+-			break;
+-		case APHY_ARDLL1_CK_EN:
+-			return FIELD_GET(APHY_ARDLL1_CK_EN, val);
+-			break;
+-		case APHY_B0_TX0_SER_MODE:
+-			return FIELD_GET(APHY_B0_TX0_SER_MODE, val);
+-			break;
+-	}
++	/*
++	 * FIELD_GET() requires a compile-time constant mask, which a mask passed
++	 * as a parameter is not guaranteed to be. Extract the field at run time
++	 * instead: same result as FIELD_GET() for every non-zero contiguous mask,
++	 * and a defined return value for every caller.
++	 */
++	if (WARN_ON_ONCE(!mask))
++		return 0;
++
++	return (val & mask) >> __ffs(mask);
+ }
+ 
+ struct mtk_dramc_pdata {

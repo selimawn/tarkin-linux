@@ -1,0 +1,64 @@
+#!/bin/sh
+# Load diagnostic modules already present in the initramfs.
+# Firmware blobs (mt7925 Wi-Fi/BT + regulatory.db) live in /lib/firmware.
+# Failures are still logged. Never touches mmcblk or firmware flash.
+set -u
+MODDIR=/lib/modules/6.6.119-tarkin-diag
+[ -d "$MODDIR" ] || MODDIR=/lib/modules/$(uname -r)
+log() { printf '%s\n' "=== modules: $* ===" > /dev/console; printf '%s\n' "=== modules: $* ==="; }
+
+# Default firmware wait is 60s per blob; we only want the failure logged.
+if [ -w /sys/class/firmware/timeout ]; then
+	echo 5 > /sys/class/firmware/timeout 2>/dev/null || true
+fi
+mkdir -p /lib/firmware
+
+insmod_one() {
+	name=$1
+	ko="$MODDIR/$name.ko"
+	if [ ! -f "$ko" ]; then
+		log "absent $name (ignore)"
+		return 0
+	fi
+	if grep -q "^$name " /proc/modules 2>/dev/null; then
+		log "déjà chargé $name"
+		return 0
+	fi
+	log "insmod $name"
+	if insmod "$ko" 2>/tmp/insmod-$name.err; then
+		log "OK $name"
+	else
+		# -EEXIST is fine; other errors are logged
+		log "échec $name: $(tr '\n' ' ' < /tmp/insmod-$name.err 2>/dev/null)"
+	fi
+}
+
+# UVC (webcam Shinetech 3277:0094). Order satisfies module depends=.
+insmod_one videobuf2-common
+insmod_one videobuf2-memops
+insmod_one videobuf2-v4l2
+insmod_one videobuf2-vmalloc
+insmod_one uvc
+insmod_one uvcvideo
+
+# MT7925 PCIe Wi-Fi. Official linux-firmware blobs are in /lib/firmware.
+insmod_one cfg80211
+insmod_one mac80211
+insmod_one mt76
+insmod_one mt76-connac-lib
+insmod_one mt792x-lib
+insmod_one mt7925-common
+insmod_one mt7925e
+
+# Bluetooth USB MediaTek (13d3:3602, BTUSB_MEDIATEK). Optional crypto deps first.
+insmod_one ecc
+insmod_one ecdh_generic
+insmod_one bluetooth
+insmod_one btmtk
+insmod_one btintel
+insmod_one btusb
+
+log "chargement terminé"
+# Give the USB/PCI probes a moment to appear in dmesg / sysfs.
+sleep 2
+exit 0

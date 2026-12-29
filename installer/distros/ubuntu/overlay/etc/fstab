@@ -1,0 +1,6 @@
+# Tarkin Ubuntu — monter UNIQUEMENT par PARTUUID (clé USB).
+# Ne jamais monter /dev/mmcblk* (eMMC interne). Voir aussi
+# /etc/udev/rules.d/99-tarkin-no-emmc.rules.
+PARTUUID=7a2c1f10-7a6b-4e1d-9c1e-74a7b1e2a004 / ext4 errors=remount-ro 0 1
+PARTUUID=7a2c1f10-7a6b-4e1d-9c1e-74a7b1e2a003 /mnt/data vfat nofail,umask=0002,gid=1000,utf8,shortname=mixed,flush 0 0
+tmpfs /tmp tmpfs defaults,nosuid,nodev 0 0

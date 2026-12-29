@@ -1,0 +1,77 @@
+From: Tarkin Linux <bot@git.selimawn.me>
+Date: Sat, 14 Nov 2026 14:30:00 +0100
+Subject: [PATCH] media: mediatek: vcodec: don't offer HEVC on pure single
+ core decoders
+
+vdec_hevc_req_multi_if only implements the LAT + core flow (MT8195,
+MT8188); its decode() returns -EINVAL for MTK_VDEC_PURE_SINGLE_CORE, in
+chromeos-6.6 and in mainline. Still, the stateless driver advertises
+V4L2_PIX_FMT_HEVC_SLICE whenever the firmware sets
+MTK_VDEC_FORMAT_HEVC_FRAME in its capability word, and the MT8189 SCP
+firmware does (dec_capability 0xc1520). Userspace (libva-v4l2_request,
+GStreamer, Chromium) therefore picks the hardware for HEVC and calls
+vdec_if_init(), which sends AP_IPIMSG_DEC_INIT for 'S265' to the SCP.
+
+On MT8189 that INIT crashes the SCP. The firmware (linux-firmware
+scp.img 9a0dfa3 and the ChromeOS image e3c0782 alike) runs its single
+core HEVC service vdec_h265_sig_srv.c, whose h265_init_instance_ctx()
+places the instance (0x2558), the parser work area (0x20f210) and a
+0x3fff0 byte table area back to back from offset 0xfc30 of the static
+h265_dec_srv_param, which is only 0x221398 bytes long. The table area
+starts 0x30 bytes past the end of the object and vdec_h265_init_rom()
+memsets 256 KiB there: hw_param, the VP9 default probabilities and
+dequant tables, the H.264 and encoder state, and finally the end of the
+firmware's DRAM (__dram_end). The SCP watchdog fires a few ms later,
+the INIT is never acked ("scp ipi 14 ack time out") and remoteproc has
+to reload the firmware, stalling any H.264/VP9 decode in progress.
+Confirmed on Tarkin by reading the SCP DRAM after one INIT with
+remoteproc recovery disabled: buf2 = 0x95ea80 and every object from
+0x95ea80 up to the encoder tables zeroed.
+
+Since the kernel has no single core HEVC backend anyway, don't add the
+HEVC format on pure single core SoCs, and refuse vdec_hevc_slice_init()
+there before any IPI is sent, so a client that forces the format can't
+crash the co-processor either.
+
+Tested on Tarkin (MT8189), live module swap: OUTPUT formats S264 + VP9F
+only, vainfo lists H.264 and VP9 profile 0 only, ffmpeg VA-API H.264
+1080p and VP9 1080p 60/60 frames md5-identical to software, HEVC goes to
+software and the SCP crash counter stays unchanged.
+---
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_stateless.c b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_stateless.c
+--- a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_stateless.c
++++ b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec_stateless.c
+@@ -943,7 +943,14 @@
+ 		mtk_vcodec_add_formats(V4L2_PIX_FMT_VP9_FRAME, ctx);
+ 		out_format_count++;
+ 	}
+-	if (ctx->dev->dec_capability & MTK_VDEC_FORMAT_HEVC_FRAME) {
++	/*
++	 * There is no pure single core HEVC backend: vdec_hevc_req_multi_if
++	 * only implements the LAT + core flow and its decode() rejects
++	 * MTK_VDEC_PURE_SINGLE_CORE. Don't advertise a format that can never
++	 * decode, even if the firmware sets the capability bit (MT8189 does).
++	 */
++	if ((ctx->dev->dec_capability & MTK_VDEC_FORMAT_HEVC_FRAME) &&
++	    ctx->dev->vdec_pdata->hw_arch != MTK_VDEC_PURE_SINGLE_CORE) {
+ 		mtk_vcodec_add_formats(V4L2_PIX_FMT_HEVC_SLICE, ctx);
+ 		out_format_count++;
+ 	}
+diff --git a/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_hevc_req_multi_if.c b/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_hevc_req_multi_if.c
+--- a/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_hevc_req_multi_if.c
++++ b/drivers/media/platform/mediatek/vcodec/decoder/vdec/vdec_hevc_req_multi_if.c
+@@ -864,6 +864,14 @@
+ 	enum mtk_vcodec_fw_type fw_type;
+ 	int err, vsi_size;
+ 
++	/*
++	 * Only the LAT + core flow is implemented. Do not even send INIT on
++	 * pure single core SoCs: the MT8189 SCP firmware's single core HEVC
++	 * INIT overruns its context and crashes the SCP.
++	 */
++	if (ctx->dev->vdec_pdata->hw_arch == MTK_VDEC_PURE_SINGLE_CORE)
++		return -EOPNOTSUPP;
++
+ 	inst = kzalloc(sizeof(*inst), GFP_KERNEL);
+ 	if (!inst)
+ 		return -ENOMEM;

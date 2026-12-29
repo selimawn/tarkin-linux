@@ -1,0 +1,73 @@
+From: Tarkin Linux <bot@git.selimawn.me>
+Date: Sat, 14 Nov 2026 00:15:00 +0100
+Subject: [PATCH] ASoC: mediatek: mt8189: don't disable runtime PM twice
+
+The AFE probe enables runtime PM with devm_pm_runtime_enable(), whose
+devres action already calls pm_runtime_disable() on unbind. remove() and
+the probe error path called pm_runtime_disable() a second time, so the
+disable depth is left at 1 after an unbind and a re-probe never gets
+runtime PM back: power/runtime_enabled reads "disabled", the AFE is
+never runtime-resumed, the regmap stays cache-only (every access fails
+with -EBUSY, "error at soc_component_read_no_lock ... -16") and
+playback stalls with "mtk_afe_pcm_pointer hw_ptr_lower32 err".
+
+Seen on Tarkin after `modprobe -r mt8189_nau8825 snd_soc_mt8189_afe` and
+reloading both: hw_ptr stuck at 0, Afe_ISR_Handle count frozen, aplay
+-EIO. Only a reboot recovered.
+
+Match mainline mt8189-afe-pcm.c: no explicit pm_runtime_disable(), and
+drop the usage count taken by pm_runtime_get_sync() on the regmap error
+paths instead.
+---
+ sound/soc/mediatek/mt8189/mt8189-afe-pcm.c | 15 ++++++++-------
+ 1 file changed, 8 insertions(+), 7 deletions(-)
+
+--- a/sound/soc/mediatek/mt8189/mt8189-afe-pcm.c
++++ b/sound/soc/mediatek/mt8189/mt8189-afe-pcm.c
+@@ -2587,14 +2587,16 @@
+ 
+ 	afe->regmap = devm_regmap_init_mmio(dev, afe->base_addr,
+ 					    &mt8189_afe_regmap_config);
+-	if (IS_ERR(afe->regmap))
+-		return PTR_ERR(afe->regmap);
++	if (IS_ERR(afe->regmap)) {
++		ret = PTR_ERR(afe->regmap);
++		goto err_pm_put;
++	}
+ 
+ 	ret = regmap_register_patch(afe->regmap, mt8189_cg_patch,
+ 				    ARRAY_SIZE(mt8189_cg_patch));
+ 	if (ret < 0) {
+ 		dev_err(dev, "Failed to apply cg patch\n");
+-		goto err_pm_disable;
++		goto err_pm_put;
+ 	}
+ 
+ 	regmap_read(afe->regmap, AFE_IRQ_MCU_EN, &tmp_reg);
+@@ -2613,13 +2615,13 @@
+ 					      afe->num_dai_drivers);
+ 	if (ret) {
+ 		dev_err(dev, "afe component err: %d\n", ret);
+-		goto err_pm_disable;
++		return ret;
+ 	}
+ 
+ 	return 0;
+ 
+-err_pm_disable:
+-	pm_runtime_disable(dev);
++err_pm_put:
++	pm_runtime_put_sync(dev);
+ 	return ret;
+ }
+ 
+@@ -2628,7 +2630,6 @@
+ 	struct mtk_base_afe *afe = platform_get_drvdata(pdev);
+ 	struct device *dev = &pdev->dev;
+ 
+-	pm_runtime_disable(dev);
+ 	if (!pm_runtime_status_suspended(dev))
+ 		mt8189_afe_runtime_suspend(dev);
+ 
+-- 
+2.47.3

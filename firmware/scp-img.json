@@ -1,0 +1,8 @@
+{
+  "path": "mediatek/mt8189/scp.img",
+  "source": "linux-firmware (gitlab.com/kernel-firmware/linux-firmware, main)",
+  "url": "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/mediatek/mt8189/scp.img",
+  "version_note": "v1.0.0 added 2025-08-13; SHA pinned from main on 2026-11-09. 6588300 bytes.",
+  "sha256": "7b1d56bfe34db620be411e72a56b5bdc981e88fce5664b73a5d270ae9d821f23",
+  "licence": "LICENCE.mediatek (redistributable for MediaTek devices, not as part of the kernel/GPL). Fetched at build time into dl/ (gitignored); installed on the USB rootfs only, never written to device firmware."
+}

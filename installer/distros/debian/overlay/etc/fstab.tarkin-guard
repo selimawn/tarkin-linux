@@ -1,0 +1,3 @@
+# Garde-fou Tarkin : ne JAMAIS ajouter de ligne mmcblk* dans fstab.
+# L'eMMC interne ne doit pas être montée ni formatée.
+# Seules les partitions USB identifiées par PARTUUID sont autorisées.

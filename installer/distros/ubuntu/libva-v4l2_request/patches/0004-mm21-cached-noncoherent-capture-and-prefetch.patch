@@ -1,0 +1,258 @@
+From 79b7ac101a04e7cea6a1ad4a26d1f5c644521792 Mon Sep 17 00:00:00 2001
+From: Tarkin Linux <bot@git.selimawn.me>
+Date: Tue, 17 Nov 2026 19:38:07 +0000
+Subject: [PATCH] mm21: cached non-coherent CAPTURE buffers and 4x4 cache-line
+ burst NEON detiler
+
+Request V4L2_MEMORY_FLAG_NON_COHERENT on CAPTURE buffers when the software
+MM21 -> NV12 converter is active and the queue advertises MMAP cache hints
+(mtk-vcodec-dec sets allow_cache_hints = 1, backed by mtk-iommu). V4L2 DQBUF
+invalidates CPU caches via dma_sync_sgtable_for_cpu(), letting the CPU detiler
+stream from cached PAGE_KERNEL mappings instead of uncached write-combine
+mappings (~440 MiB/s -> multi-GiB/s on MT8189), while keeping the destination
+NV12 surface backing in coherent write-combine memory for zero-flush GPU
+import. Automatically falls back to coherent MMAP if rejected.
+
+Also skip exporting unused CAPTURE dma-buf file descriptors when untiling in
+software, and unroll mm21_untile_plane() to 4x4 (one full 64-byte source cache
+line per tile x four 64-byte destination rows) with next-column prefetch.
+---
+ src/context.c      | 48 +++++++++++++++++++----
+ src/mm21.c         | 98 ++++++++++++++++++++++++++++++++++++++--------
+ src/surface.c      |  6 ++-
+ src/v4l2_request.h |  3 ++
+ 4 files changed, 130 insertions(+), 25 deletions(-)
+
+diff --git a/src/context.c b/src/context.c
+index d905a6b..e69ffc6 100644
+--- a/src/context.c
++++ b/src/context.c
+@@ -25,6 +25,13 @@
+ 
+ #include "v4l2_request.h"
+ 
++#ifndef V4L2_BUF_CAP_SUPPORTS_MMAP_CACHE_HINTS
++#define V4L2_BUF_CAP_SUPPORTS_MMAP_CACHE_HINTS	(1UL << 6)
++#endif
++#ifndef V4L2_MEMORY_FLAG_NON_COHERENT
++#define V4L2_MEMORY_FLAG_NON_COHERENT		(1UL << 0)
++#endif
++
+ static int set_format(struct v4l2r_context *ctx, enum v4l2_buf_type type,
+ 		      uint32_t pixelformat, uint32_t buffersize)
+ {
+@@ -396,14 +403,35 @@ static int capture_buffer_new(struct v4l2r_context *ctx)
+ 		return -ENOSPC;
+ 	}
+ 
+-	if (ioctl(ctx->video_fd, VIDIOC_CREATE_BUFS, &buffers) < 0) {
+-		v4l2r_log("failed to allocate CAPTURE buffer #%u (%zu bytes; "
+-			  "already %u buffers ~%llu MiB allocated): %s\n",
+-			  ctx->nb_captures, bufsize, ctx->nb_captures,
+-			  (unsigned long long)((uint64_t)ctx->nb_captures *
+-					       bufsize >> 20),
+-			  strerror(errno));
+-		return -errno;
++	if (ctx->capture_non_coherent)
++		buffers.flags = V4L2_MEMORY_FLAG_NON_COHERENT;
++
++	{
++		int rc = ioctl(ctx->video_fd, VIDIOC_CREATE_BUFS, &buffers);
++
++		if (rc < 0 && ctx->capture_non_coherent && ctx->nb_captures == 0) {
++			v4l2r_log("non-coherent CAPTURE allocation rejected (%s), "
++				  "falling back to coherent MMAP\n", strerror(errno));
++			ctx->capture_non_coherent = false;
++			buffers = (struct v4l2_create_buffers) {
++				.count = 1,
++				.memory = V4L2_MEMORY_MMAP,
++				.format = ctx->capture_format,
++			};
++			rc = ioctl(ctx->video_fd, VIDIOC_CREATE_BUFS, &buffers);
++		}
++		if (rc < 0) {
++			v4l2r_log("failed to allocate CAPTURE buffer #%u (%zu bytes; "
++				  "already %u buffers ~%llu MiB allocated): %s\n",
++				  ctx->nb_captures, bufsize, ctx->nb_captures,
++				  (unsigned long long)((uint64_t)ctx->nb_captures *
++						       bufsize >> 20),
++				  strerror(errno));
++			return -errno;
++		}
++		if (ctx->nb_captures == 0 && ctx->capture_non_coherent)
++			v4l2r_log("using cached non-coherent CAPTURE buffers "
++				  "for CPU untiling\n");
+ 	}
+ 
+ 	if (buffers.index >= V4L2R_MAX_CAPTURE_BUFFERS)
+@@ -627,6 +655,10 @@ VAStatus v4l2r_context_bind_surface(struct v4l2r_context *ctx,
+ 					return VA_STATUS_ERROR_OPERATION_FAILED;
+ 				}
+ 			}
++			if (ctx->conv && ctx->conv->sw &&
++			    (ctx->capture_capabilities &
++			     V4L2_BUF_CAP_SUPPORTS_MMAP_CACHE_HINTS))
++				ctx->capture_non_coherent = true;
+ 		}
+ 
+ 		type = ctx->output_format.type;
+diff --git a/src/mm21.c b/src/mm21.c
+index 8d1e9b2..23be8f4 100644
+--- a/src/mm21.c
++++ b/src/mm21.c
+@@ -27,13 +27,15 @@
+ #define MM21_CHROMA_TILE_H	16
+ 
+ /*
+- * Untile one plane. Source tiles are read in storage order (a whole tile
+- * row band at a time, four tiles side by side) so the decoder buffer, often
+- * an uncached mapping, is streamed sequentially, and each destination row
+- * receives 64 contiguous bytes per step.
++ * Untile one plane. Process 4 tiles horizontally x 4 rows vertically per
++ * inner step: 4 rows of a 16-byte-wide tile form one contiguous 64-byte CPU
++ * cache line in the source, and 4 adjacent tiles form one contiguous 64-byte
++ * cache/write-combine line in each of the 4 destination rows. Even if the
++ * source falls back to an uncached mapping, the 4 sequential 16-byte loads
++ * per tile merge into 64-byte AXI bursts instead of strided 16-byte reads.
+  */
+-static void mm21_untile_plane(uint8_t *dst, uint32_t dst_pitch,
+-			      const uint8_t *src, uint32_t src_pitch,
++static void mm21_untile_plane(uint8_t * restrict dst, uint32_t dst_pitch,
++			      const uint8_t * restrict src, uint32_t src_pitch,
+ 			      uint32_t width, uint32_t height,
+ 			      unsigned int tile_h)
+ {
+@@ -47,25 +49,89 @@ static void mm21_untile_plane(uint8_t *dst, uint32_t dst_pitch,
+ 		unsigned int tx = 0;
+ 
+ 		for (; tx + 4 <= copy_tiles; tx += 4) {
+-			const uint8_t *t = band + tx * tile_size;
++			const uint8_t *t0 = band + tx * tile_size;
++			const uint8_t *t1 = t0 + tile_size;
++			const uint8_t *t2 = t0 + 2 * tile_size;
++			const uint8_t *t3 = t0 + 3 * tile_size;
+ 			uint8_t *d = dst + (size_t)y0 * dst_pitch + tx * MM21_TILE_W;
++			unsigned int r = 0;
+ 
+-			for (unsigned int r = 0; r < rows; r++) {
+ #if defined(__aarch64__) || defined(__ARM_NEON)
+-				uint8x16_t a = vld1q_u8(t + r * MM21_TILE_W);
+-				uint8x16_t b = vld1q_u8(t + tile_size + r * MM21_TILE_W);
+-				uint8x16_t c = vld1q_u8(t + 2 * tile_size + r * MM21_TILE_W);
+-				uint8x16_t e = vld1q_u8(t + 3 * tile_size + r * MM21_TILE_W);
++			for (; r + 4 <= rows; r += 4) {
++				if (tx + 8 <= copy_tiles) {
++					const uint8_t *p = t0 + 4 * tile_size + r * MM21_TILE_W;
++
++					__builtin_prefetch(p, 0, 1);
++					__builtin_prefetch(p + tile_size, 0, 1);
++					__builtin_prefetch(p + 2 * tile_size, 0, 1);
++					__builtin_prefetch(p + 3 * tile_size, 0, 1);
++				}
++
++				uint8x16_t a0 = vld1q_u8(t0 + (r + 0) * MM21_TILE_W);
++				uint8x16_t a1 = vld1q_u8(t0 + (r + 1) * MM21_TILE_W);
++				uint8x16_t a2 = vld1q_u8(t0 + (r + 2) * MM21_TILE_W);
++				uint8x16_t a3 = vld1q_u8(t0 + (r + 3) * MM21_TILE_W);
++
++				uint8x16_t b0 = vld1q_u8(t1 + (r + 0) * MM21_TILE_W);
++				uint8x16_t b1 = vld1q_u8(t1 + (r + 1) * MM21_TILE_W);
++				uint8x16_t b2 = vld1q_u8(t1 + (r + 2) * MM21_TILE_W);
++				uint8x16_t b3 = vld1q_u8(t1 + (r + 3) * MM21_TILE_W);
++
++				uint8x16_t c0 = vld1q_u8(t2 + (r + 0) * MM21_TILE_W);
++				uint8x16_t c1 = vld1q_u8(t2 + (r + 1) * MM21_TILE_W);
++				uint8x16_t c2 = vld1q_u8(t2 + (r + 2) * MM21_TILE_W);
++				uint8x16_t c3 = vld1q_u8(t2 + (r + 3) * MM21_TILE_W);
++
++				uint8x16_t e0 = vld1q_u8(t3 + (r + 0) * MM21_TILE_W);
++				uint8x16_t e1 = vld1q_u8(t3 + (r + 1) * MM21_TILE_W);
++				uint8x16_t e2 = vld1q_u8(t3 + (r + 2) * MM21_TILE_W);
++				uint8x16_t e3 = vld1q_u8(t3 + (r + 3) * MM21_TILE_W);
++
++				uint8_t *d0 = d;
++				uint8_t *d1 = d0 + dst_pitch;
++				uint8_t *d2 = d1 + dst_pitch;
++				uint8_t *d3 = d2 + dst_pitch;
++
++				vst1q_u8(d0, a0);
++				vst1q_u8(d0 + 16, b0);
++				vst1q_u8(d0 + 32, c0);
++				vst1q_u8(d0 + 48, e0);
++
++				vst1q_u8(d1, a1);
++				vst1q_u8(d1 + 16, b1);
++				vst1q_u8(d1 + 32, c1);
++				vst1q_u8(d1 + 48, e1);
++
++				vst1q_u8(d2, a2);
++				vst1q_u8(d2 + 16, b2);
++				vst1q_u8(d2 + 32, c2);
++				vst1q_u8(d2 + 48, e2);
++
++				vst1q_u8(d3, a3);
++				vst1q_u8(d3 + 16, b3);
++				vst1q_u8(d3 + 32, c3);
++				vst1q_u8(d3 + 48, e3);
++
++				d = d3 + dst_pitch;
++			}
++#endif
++
++			for (; r < rows; r++) {
++#if defined(__aarch64__) || defined(__ARM_NEON)
++				uint8x16_t a = vld1q_u8(t0 + r * MM21_TILE_W);
++				uint8x16_t b = vld1q_u8(t1 + r * MM21_TILE_W);
++				uint8x16_t c = vld1q_u8(t2 + r * MM21_TILE_W);
++				uint8x16_t e = vld1q_u8(t3 + r * MM21_TILE_W);
+ 
+ 				vst1q_u8(d, a);
+ 				vst1q_u8(d + 16, b);
+ 				vst1q_u8(d + 32, c);
+ 				vst1q_u8(d + 48, e);
+ #else
+-				for (unsigned int k = 0; k < 4; k++)
+-					memcpy(d + k * MM21_TILE_W,
+-					       t + k * tile_size + r * MM21_TILE_W,
+-					       MM21_TILE_W);
++				memcpy(d, t0 + r * MM21_TILE_W, MM21_TILE_W);
++				memcpy(d + 16, t1 + r * MM21_TILE_W, MM21_TILE_W);
++				memcpy(d + 32, t2 + r * MM21_TILE_W, MM21_TILE_W);
++				memcpy(d + 48, t3 + r * MM21_TILE_W, MM21_TILE_W);
+ #endif
+ 				d += dst_pitch;
+ 			}
+diff --git a/src/surface.c b/src/surface.c
+index 9e31c1a..81b1e7a 100644
+--- a/src/surface.c
++++ b/src/surface.c
+@@ -614,7 +614,11 @@ VAStatus v4l2r_surface_capture_view(struct v4l2r_surface *surface,
+ 	view->pitch = v4l2r_format_bytesperline(format);
+ 	view->nb_planes = capture->nb_planes;
+ 
+-	if (v4l2r_export_capture_dmabufs(ctx, capture,
++	/* Software untiling only reads CAPTURE planes via CPU mmap on video_fd
++	 * (with cache sync handled by QBUF/DQBUF); avoid exporting unused
++	 * dma-buf FDs for every CAPTURE buffer. */
++	if (!(ctx->conv && ctx->conv->sw) &&
++	    v4l2r_export_capture_dmabufs(ctx, capture,
+ 					 surface->capture_index) < 0)
+ 		return VA_STATUS_ERROR_OPERATION_FAILED;
+ 
+diff --git a/src/v4l2_request.h b/src/v4l2_request.h
+index b3f035f..283558c 100644
+--- a/src/v4l2_request.h
++++ b/src/v4l2_request.h
+@@ -283,6 +283,9 @@ struct v4l2r_context {
+ 	uint32_t output_capabilities;
+ 	uint32_t capture_capabilities;
+ 	bool streaming;			/* CAPTURE side fully configured */
++	/* CAPTURE buffers allocated with V4L2_MEMORY_FLAG_NON_COHERENT
++	 * (CPU-cached mapping invalidated by DQBUF) when untiling on CPU. */
++	bool capture_non_coherent;
+ 
+ 	struct v4l2r_output_buffer output[V4L2R_OUTPUT_BUFFERS];
+ 	uint8_t next_output;
+-- 
+2.47.3
+

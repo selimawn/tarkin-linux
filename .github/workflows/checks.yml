@@ -1,0 +1,17 @@
+name: Installer checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s installer/tests -v
+      - run: |
+          for script in build/*.sh installer/build/*.sh installer/tests/*.sh installer/distros/ubuntu/build_rootfs.sh; do
+            bash -n "$script"
+          done
+          sh -n installer/src/tarkin-boot

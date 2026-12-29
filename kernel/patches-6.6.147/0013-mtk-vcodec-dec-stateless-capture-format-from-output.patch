@@ -1,0 +1,86 @@
+From: Tarkin Linux <bot@git.selimawn.me>
+Date: Sat, 14 Nov 2026 12:10:00 +0100
+Subject: [PATCH] media: mediatek: vcodec: stateless: CAPTURE format follows
+ S_FMT(OUTPUT) before the instance exists
+
+chromeos-6.6 creates the decoder instance (vdec_if_init() + the firmware's
+GET_PARAM_PIC_INFO) in queue_setup of the OUTPUT queue, so that a
+restricted OUTPUT queue can be detected first (mainline does it in
+S_FMT(OUTPUT)). Until then G_FMT(CAPTURE) keeps the 64x64 default.
+
+The stateless decoder uAPI lets a client read the CAPTURE format right
+after S_FMT(OUTPUT) and the sequence controls. GStreamer's v4l2codecs does
+exactly that (strace on Tarkin: S_FMT OUTPUT 512x256, S_EXT_CTRLS SPS,
+G_FMT CAPTURE -> 64x64 MM21, bytesperline 64, then REQBUFS), and lays the
+decoded frames out with that geometry: only a 64x64 corner of each frame
+came out, for H.264 and VP9 at every resolution, although the decoder
+IRQ, the firmware CRCs and the IOMMU were all fine.
+
+Derive the CAPTURE format from the coded size while the instance does
+not exist yet, with the MM21 layout the firmware reports (planes aligned
+to 64x64, chroma half the luma size; e.g. 512x256 -> Y 131072, C 65536).
+mtk_vcodec_dec_init_pic_info() still replaces it with the firmware's
+values when the instance is created.
+
+Tested on Tarkin (MT8189, linux-firmware scp.img 9a0dfa3), live module
+swap, GStreamer v4l2slh264dec / v4l2slvp9dec to raw MM21, detiled and
+compared with ffmpeg software decode: H.264 High 1080p 60/60 frames and
+VP9 1080p 60/60 frames bit-exact (before: max diff 255 on every frame).
+The ChromeOS SCP firmware (e3c0782, Jan 30 2026) gave the same 64x64
+result without this patch, so the firmware is not involved.
+
+--- a/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c
++++ b/drivers/media/platform/mediatek/vcodec/decoder/mtk_vcodec_dec.c
+@@ -296,6 +296,43 @@
+ 	return 0;
+ }
+ 
++/*
++ * Stateless only: derive the CAPTURE format from the coded size set on the
++ * OUTPUT queue while the decoder instance does not exist yet.
++ *
++ * This kernel creates the instance (vdec_if_init() and the firmware's
++ * GET_PARAM_PIC_INFO) only when OUTPUT buffers are allocated, so that a
++ * restricted (secure) OUTPUT queue can be detected first; upstream does it
++ * in S_FMT(OUTPUT). Until then the CAPTURE queue kept its 64x64 default,
++ * but the stateless decoder uAPI lets a client read the CAPTURE format
++ * right after S_FMT(OUTPUT) and the controls, before any REQBUFS.
++ * GStreamer's v4l2codecs does exactly that, then lays the decoded MM21
++ * frames out with a 64x64 geometry: only a 64x64 corner of every frame
++ * survives although the hardware decodes the whole picture.
++ *
++ * Use the layout the firmware reports for MM21 (planes aligned to 64x64,
++ * chroma half the luma size). mtk_vcodec_dec_init_pic_info() replaces it
++ * with the firmware's values when the instance is created.
++ */
++static void mtk_vcodec_dec_set_stateless_cap_fmt(struct mtk_vcodec_dec_ctx *ctx)
++{
++	struct mtk_q_data *q_data = &ctx->q_data[MTK_Q_DATA_DST];
++	unsigned int buf_w = ALIGN(ctx->picinfo.pic_w, VCODEC_DEC_ALIGNED_64);
++	unsigned int buf_h = ALIGN(ctx->picinfo.pic_h, VCODEC_DEC_ALIGNED_64);
++	unsigned int y_size = buf_w * buf_h;
++
++	q_data->coded_width = buf_w;
++	q_data->coded_height = buf_h;
++	q_data->bytesperline[0] = buf_w;
++	if (q_data->fmt->num_planes == 1) {
++		q_data->sizeimage[0] = y_size + y_size / 2;
++	} else {
++		q_data->sizeimage[0] = y_size;
++		q_data->sizeimage[1] = y_size / 2;
++		q_data->bytesperline[1] = buf_w;
++	}
++}
++
+ static int vidioc_vdec_qbuf(struct file *file, void *priv,
+ 			    struct v4l2_buffer *buf)
+ {
+@@ -606,6 +643,8 @@
+ 
+ 		if (ctx->state != MTK_STATE_FREE)
+ 			ret = mtk_vcodec_dec_init_pic_info(ctx, f->type);
++		else if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
++			mtk_vcodec_dec_set_stateless_cap_fmt(ctx);
+ 	}
+ 
+ 	return ret;

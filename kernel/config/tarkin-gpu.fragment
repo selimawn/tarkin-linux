@@ -1,0 +1,9 @@
+# ARM Mali-G57 MC2 (Valhall JM, GPU ID 0x9093) on MediaTek MT8189 (gpu@13000000).
+# Requires kernel/patches/0005-drm-panfrost-add-mt8189-mali-support-a173.patch
+# to match "mediatek,mt8189-mali" -> &mediatek_mt8189_data (1 regulator "mali",
+# 2 power domains "core0"/"core1", GPU_QUIRK_FORCE_AARCH64_PGTABLE) and to
+# register GPU ID 0x9093 as Mali-G57.
+# No firmware blob is needed because MT8189 uses the Job Manager (JM)
+# architecture, not CSF (Panthor).
+CONFIG_DRM_SCHED=m
+CONFIG_DRM_PANFROST=m
