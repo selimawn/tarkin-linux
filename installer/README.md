@@ -2,12 +2,77 @@
 
 Cette clé est destinée à l’**ASUS Chromebook Tarkin, SKU 4101**. Le menu est en français avec un clavier AZERTY.
 
-## Préparer et démarrer la clé
+## Télécharger l’image
 
-1. Sauvegarde le contenu de la clé. Prends une clé de **8 Go minimum** et une image `tarkin-installer.img` de 6 Gio obtenue d’une source de confiance ou téléchargée depuis [GitHub Releases](https://github.com/selimawn/tarkin-linux/releases). Le [guide de compilation](../docs/BUILD.md#github-actions) explique comment assembler les parties téléchargées. Compare son SHA-256 au manifeste fourni.
-2. Écris l’image sur la clé entière avec un outil d’image disque. Cette opération efface la clé. Si macOS propose ensuite d’initialiser une partition, ferme la boîte de dialogue.
-3. Le Chromebook doit déjà être en mode développeur, accepter les noyaux signés avec les clés de développement et autoriser le démarrage USB. Un changement de mode peut effacer les données locales de ChromeOS. [Documentation ChromiumOS](https://www.chromium.org/chromium-os/developer-library/guides/device/developer-mode/)
-4. Branche la clé et le chargeur. À l’écran développeur, appuie sur **Ctrl+U**. Utilise les flèches et **Entrée** pour naviguer, **Échap** pour revenir. **Ctrl+T** ouvre le terminal de dépannage, dont tu peux sortir avec `exit`.
+Ouvre la [dernière publication GitHub](https://github.com/selimawn/tarkin-linux/releases/latest). Télécharge **toutes** les parties `tarkin-installer.img.xz.part-*` de cette publication et `tarkin-installer.img.sha256` dans le même dossier. Prévois une clé USB de **8 Go minimum** et au moins **12 Gio libres** sur l’ordinateur qui prépare la clé. La taille de l’image brute est de 6 Gio.
+
+### Linux
+
+Dans le dossier des téléchargements, reconstitue et vérifie l’image. Installe l’utilitaire `xz` via ta distribution s’il est absent.
+
+```sh
+cat tarkin-installer.img.xz.part-* | xz -dc > tarkin-installer.img
+sha256sum -c tarkin-installer.img.sha256
+```
+
+Le résultat attendu est `tarkin-installer.img: OK`. Passe ensuite à [Écrire la clé](#écrire-la-clé).
+
+### macOS
+
+Dans le dossier des téléchargements, utilise ces commandes. Si `xz` est absent et que tu utilises Homebrew, installe-le avec `brew install xz`.
+
+```sh
+cat tarkin-installer.img.xz.part-* | xz -dc > tarkin-installer.img
+shasum -a 256 -c tarkin-installer.img.sha256
+```
+
+Le résultat attendu est `tarkin-installer.img: OK`. Passe ensuite à [Écrire la clé](#écrire-la-clé). Si macOS affiche une boîte de dialogue quand l’écriture est terminée, choisis **Ignorer**.
+
+### Windows
+
+Ouvre PowerShell dans le dossier des téléchargements et assemble les parties dans l’ordre.
+
+```powershell
+$parts = Get-ChildItem -File -Filter 'tarkin-installer.img.xz.part-*' | Sort-Object Name
+if (-not $parts) { throw 'Aucune partie trouvée dans le dossier courant.' }
+$output = [System.IO.File]::Open(
+    (Join-Path (Get-Location) 'tarkin-installer.img.xz'),
+    [System.IO.FileMode]::CreateNew
+)
+try {
+    foreach ($part in $parts) {
+        $inputStream = $part.OpenRead()
+        try { $inputStream.CopyTo($output) }
+        finally { $inputStream.Dispose() }
+    }
+} finally {
+    $output.Dispose()
+}
+```
+
+Ouvre `tarkin-installer.img.xz` dans [7-Zip](https://www.7-zip.org/) et extrais `tarkin-installer.img` dans ce même dossier. Vérifie son empreinte dans PowerShell.
+
+```powershell
+$expected = (Get-Content tarkin-installer.img.sha256 -TotalCount 1).Split(' ')[0]
+$actual = (Get-FileHash tarkin-installer.img -Algorithm SHA256).Hash
+if ($actual -ne $expected) { throw 'Empreinte incorrecte. Vérifie les téléchargements.' }
+```
+
+Si le contrôle réussit, passe à [Écrire la clé](#écrire-la-clé).
+
+### Écrire la clé
+
+**L’écriture efface tout le contenu de la clé USB sélectionnée.** Sauvegarde-la et vérifie sa capacité et son nom avant de confirmer.
+
+1. Lance [balenaEtcher](https://etcher.balena.io/) sous Linux, macOS ou Windows.
+2. Choisis **Flash from file** et ouvre `tarkin-installer.img`.
+3. Dans **Select target**, sélectionne la clé USB, puis clique sur **Flash**. Attends la fin de la vérification et éjecte la clé.
+
+### Démarrer le Chromebook
+
+Le Tarkin doit déjà être en mode développeur, accepter les noyaux signés avec les clés de développement et autoriser le démarrage USB. Un changement de mode peut effacer les données locales de ChromeOS. [Documentation ChromiumOS](https://www.chromium.org/chromium-os/developer-library/guides/device/developer-mode/)
+
+Branche la clé et le chargeur. À l’écran développeur, appuie sur **Ctrl+U**. Utilise les flèches et **Entrée** pour naviguer, **Échap** pour revenir. **Ctrl+T** ouvre le terminal de dépannage, dont tu peux sortir avec `exit`.
 
 ## Choisir une installation
 

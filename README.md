@@ -2,12 +2,21 @@
 
 Tarkin Linux apporte un noyau ARM64 et un installateur USB à l’**ASUS Chromebook Tarkin**, plateforme Skywalker, SKU 4101, MediaTek MT8189. La clé installe Ubuntu 24.04 GNOME, Debian 13 minimal ou NixOS 26.05. Elle peut aussi préparer un double démarrage avec ChromeOS officiel.
 
-## Par où commencer
+## Installer
 
-| Je veux… | Où aller |
+**[Télécharger la dernière image USB](https://github.com/selimawn/tarkin-linux/releases/latest)**
+
+1. Prends une clé USB de **8 Go minimum**. Dans la release, télécharge toutes les parties `tarkin-installer.img.xz.part-*` et le fichier `tarkin-installer.img.sha256`.
+2. Reconstitue et vérifie l’image, puis écris-la sur la clé. Cette étape efface la clé. [Linux](installer/README.md#linux) · [macOS](installer/README.md#macos) · [Windows](installer/README.md#windows)
+3. Branche la clé sur le Tarkin. En mode développeur avec le démarrage externe autorisé, appuie sur **Ctrl+U**. Dans le menu, choisis une distribution puis **Linux seul** ou **ChromeOS officiel + Linux**. Ces deux choix effacent le disque interne après confirmation. Si tu as déjà un dualboot Tarkin, **Démarrage et réparation** permet de remplacer Linux tout en gardant ChromeOS.
+
+Le [guide de l’installateur](installer/README.md) détaille les prérequis, les confirmations et le premier démarrage.
+
+## Documentation
+
+| Sujet | Guide |
 | --- | --- |
-| Préparer ma clé, installer Linux ou changer le système au démarrage | [Guide de l’installateur](installer/README.md) |
-| Compiler l’image, lancer les tests ou publier un noyau | [Guide de compilation](docs/BUILD.md) |
+| Compiler l’image, lancer les tests ou publier un noyau | [Compilation et GitHub Actions](docs/BUILD.md) |
 | Comprendre les correctifs GPU, audio, vidéo et affichage | [Support matériel](docs/HARDWARE.md) |
 | Lire ou modifier les correctifs noyau | [Série active 6.6.147](kernel/patches-6.6.147/) |
 
