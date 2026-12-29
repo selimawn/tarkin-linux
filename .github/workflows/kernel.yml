@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Optional: publish a new tarkin-vMAJOR.MINOR.PATCH after all builds pass'
+        description: 'Optional: publish tarkin-vMAJOR.MINOR.PATCH, with -alpha.N or -beta.N for a prerelease'
         required: false
         type: string
       reuse_run:
@@ -178,7 +178,7 @@ jobs:
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then REQUESTED_TAG=$GITHUB_REF_NAME; fi
           export TARKIN_RELEASE_TAG=${REQUESTED_TAG:-tarkin-v0.0.0}
-          [[ "$TARKIN_RELEASE_TAG" =~ ^tarkin-v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ ]]
+          [[ "$TARKIN_RELEASE_TAG" =~ ^tarkin-v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(-(alpha|beta)\.[0-9]{1,6})?$ ]]
           build/ci-container.sh '
             bash installer/build/use-kernel.sh
             bash installer/build/base.sh
@@ -223,7 +223,7 @@ jobs:
           REQUESTED_TAG: ${{ inputs.release_tag }}
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then REQUESTED_TAG=$GITHUB_REF_NAME; fi
-          [[ "$REQUESTED_TAG" =~ ^tarkin-v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ ]]
+          [[ "$REQUESTED_TAG" =~ ^tarkin-v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(-(alpha|beta)\.[0-9]{1,6})?$ ]]
           mkdir release
           (cd artifacts/tarkin-kernel && sha256sum -c SHA256SUMS)
           cp artifacts/tarkin-kernel/{tarkin-*,kernel-release.txt} release/
@@ -232,4 +232,7 @@ jobs:
           (cd release && sha256sum * > SHA256SUMS)
           args=(--target "$GITHUB_SHA" --generate-notes)
           if [ "$GITHUB_REF_TYPE" = tag ]; then args+=(--verify-tag); fi
+          case "$REQUESTED_TAG" in
+            *-alpha.*|*-beta.*) args+=(--prerelease --latest=false) ;;
+          esac
           gh release create "$REQUESTED_TAG" release/* --repo "$GITHUB_REPOSITORY" "${args[@]}"

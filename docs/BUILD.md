@@ -12,7 +12,7 @@ Sous Linux ARM64, indique un contexte Docker natif avec `DOCKER_CONTEXT`. Les so
 
 ## Chaîne de construction
 
-1. Le [manifeste](../kernel/manifest-bedb975a6d17.json) épingle la source ChromiumOS 6.6.147. Le build applique les [patches actifs](../kernel/patches-6.6.147/), fusionne les fragments de configuration, puis compile le noyau, les DTB et les modules.
+1. Le [manifeste](../kernel/manifest-5136a7a28f5e.json) épingle la source ChromiumOS 6.6.156. Le build réutilise la [série de patches Tarkin](../kernel/patches-6.6.147/) issue de 6.6.147, fusionne les fragments de configuration, puis compile le noyau, les DTB et les modules.
 2. Le build prépare l’initramfs et les profils [Ubuntu](../installer/distros/ubuntu/), [Debian](../installer/distros/debian/) et [NixOS](../installer/distros/nixos/).
 3. La [préparation ChromeOS](../installer/build/recovery.sh) vérifie l’image de récupération Skywalker épinglée et extrait les partitions utiles. Le système est vérifié avec les métadonnées dm-verity de son noyau officiel.
 4. L’assemblage produit la GPT USB et les noyaux vboot signés avec les clés publiques de développement du projet. Le noyau USB vérifie le catalogue embarqué. Le noyau eMMC pointe vers la racine Linux par PARTUUID. [Assemblage](../installer/build/pack.sh) · [Clés de développement](../build/devkeys/README)
@@ -33,6 +33,8 @@ Les tests unitaires couvrent la GPT, les confirmations, les refus et les publica
 [Installer checks](../.github/workflows/checks.yml) lance les tests lors des envois et des pull requests. [Build Tarkin kernel and USB](../.github/workflows/kernel.yml) utilise un runner ARM64 par étape. Il compile le noyau une fois, puis les trois tâches de distribution réutilisent ses modules et ses fichiers de firmware. Une tâche prépare la récupération Skywalker. La dernière assemble et vérifie la clé USB avec ces mêmes artefacts.
 
 Un lancement manuel produit des artefacts de CI. Renseigner `release_tag` lors du lancement, ou pousser un tag `tarkin-vMAJOR.MINOR.PATCH`, publie une release après la réussite de toutes les étapes.
+
+Ajoute `-alpha.N` ou `-beta.N` au tag pour publier une préversion. Le lien vers la dernière version stable et la recherche en ligne de l’installateur continuent de viser le canal stable.
 
 - **Noyau** · `tarkin-kernel-arm64.tar.xz` contient le noyau, les DTB, l’initramfs et les modules. `tarkin-emmc-kernel.bin` est le noyau signé au format de démarrage interne.
 - **Profils** · Les fichiers `ubuntu.zst`, `debian.zst` et `nixos.zst` sont les images de système prêtes pour l’installateur. `tarkin-distributions.tar.xz` contient les configurations et scripts source des profils. `tarkin-install.json` associe chaque profil au noyau exact de la release.

@@ -18,7 +18,7 @@ Le [guide de l’installateur](installer/README.md) détaille les prérequis, le
 | --- | --- |
 | Compiler l’image, lancer les tests ou publier un noyau | [Compilation et GitHub Actions](docs/BUILD.md) |
 | Comprendre les correctifs GPU, audio, vidéo et affichage | [Support matériel](docs/HARDWARE.md) |
-| Lire ou modifier les correctifs noyau | [Série active 6.6.147](kernel/patches-6.6.147/) |
+| Lire ou modifier les correctifs noyau | [Série de patches Tarkin](kernel/patches-6.6.147/) |
 
 ## Organisation
 

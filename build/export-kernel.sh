@@ -2,7 +2,7 @@
 # Called in the native ARM64 builder after installer/build/kernel.sh.
 set -euo pipefail
 cd /work
-export TARKIN_WORK=/w TARKIN_OUT_NAME="${KERNEL_TREE:?}" KERNEL_REF=bedb975a6d172e9355dde29d7d6a30fb563e061b
+export TARKIN_WORK=/w TARKIN_OUT_NAME="${KERNEL_TREE:?}"
 REPO=/work
 . build/lib.sh
 
@@ -23,6 +23,11 @@ python3 tools/scp/patch-scp-hevc.py "$SCP_FW_DL" "$scp_image"
 echo "$SCP_FW_PATCHED_SHA256  $scp_image" | sha256sum --check
 cp "$SCP_FW_DL" "$scp_image.orig"
 make -s -C "$KSRC" O="$KOUT" ARCH=arm64 kernelrelease > "$stage/kernel-release.txt"
+expected_release=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["kernel_release"])' "$MANIFEST")
+if [ "$(cat "$stage/kernel-release.txt")" != "$expected_release" ]; then
+    echo "Version inattendue du noyau, attendu $expected_release" >&2
+    exit 1
+fi
 mkdir -p /w/installer/payload
 TARKIN_KERNEL_ONLY=/w/installer/payload/kernel.bin TARKIN_DISK_ENV=/work/installer/build/emmc.env \
     TARKIN_IMAGE="$KOUT_IMG/Image" TARKIN_INITRAMFS="$KOUT_IMG/initramfs.cpio.gz" TARKIN_DT="$stage/dtbs" \

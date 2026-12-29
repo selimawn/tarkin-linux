@@ -1,0 +1,7 @@
+{
+  "kernel_commit": "5136a7a28f5ede573b6b2b03d243028445a452d5",
+  "kernel_release": "6.6.156-tarkin-diag",
+  "source_url": "https://chromium.googlesource.com/chromiumos/third_party/kernel/+archive/5136a7a28f5ede573b6b2b03d243028445a452d5.tar.gz",
+  "source_tree_sha256": "186d9697da86a18d771b28ed3e36d9c5404ba13f15661e85bedc2934f23bc136",
+  "source_tree_files": 84422
+}

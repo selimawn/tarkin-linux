@@ -126,6 +126,13 @@ def version(value, prefix='', suffix=''):
     return tuple(map(int, match.groups()))
 
 
+def publication_version(tag):
+    match = re.fullmatch(r'tarkin-v([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})(?:-(alpha|beta)\.([0-9]{1,6}))?', tag)
+    if not match:
+        raise ValueError('Version de publication invalide.')
+    return version(match[1]), ('alpha', 'beta', None).index(match[2]), int(match[3] or 0)
+
+
 def newer(system, local_kernel, local_tag):
     repo = REPO_FILE.read_text().strip() if REPO_FILE.is_file() else DEFAULT_REPO
     if not REPOSITORY.fullmatch(repo):
@@ -134,7 +141,7 @@ def newer(system, local_kernel, local_tag):
     required = {'tarkin-install.json', 'tarkin-emmc-kernel.bin', system+'.zst'}
     if not required <= assets:
         return None
-    if version(tag, 'tarkin-v') <= version(local_tag, 'tarkin-v'):
+    if publication_version(tag) <= publication_version(local_tag):
         return None
     data = json.loads(fetch(base+'/tarkin-install.json', 16384))
     if data['schema'] != 1 or data['target'] != 'tarkin-4101-arm64' or data['tag'] != tag:

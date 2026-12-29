@@ -7,8 +7,8 @@ import sys
 
 out = Path(sys.argv[1])
 tag = sys.argv[2]
-if not re.fullmatch(r'tarkin-v\d+\.\d+\.\d+', tag):
-    raise ValueError('Expected tarkin-vMAJOR.MINOR.PATCH')
+if not re.fullmatch(r'tarkin-v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:-(?:alpha|beta)\.[0-9]{1,6})?', tag):
+    raise ValueError('Expected tarkin-vMAJOR.MINOR.PATCH, optionally followed by -alpha.N or -beta.N')
 kernel = (out/'kernel-release.txt').read_text().strip()
 blob = out/'tarkin-emmc-kernel.bin'
 with blob.open('rb') as f:

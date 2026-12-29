@@ -9,14 +9,14 @@ DL=$REPO/dl
 WORK=${TARKIN_WORK:-$REPO/work}
 
 # The installer and the release workflow use the same pinned upstream tree.
-KERNEL_REF_DEFAULT=bedb975a6d172e9355dde29d7d6a30fb563e061b
+KERNEL_REF_DEFAULT=5136a7a28f5ede573b6b2b03d243028445a452d5
 KERNEL_REF=${KERNEL_REF:-$KERNEL_REF_DEFAULT}
 if [ "$KERNEL_REF" != "$KERNEL_REF_DEFAULT" ]; then
     echo "Référence de noyau non prise en charge : $KERNEL_REF" >&2
     exit 1
 fi
-KERNEL_REF_SHORT=bedb975a6d17
-TARKIN_OUT_NAME=${TARKIN_OUT_NAME:-installer-6.6.147}
+KERNEL_REF_SHORT=5136a7a28f5e
+TARKIN_OUT_NAME=${TARKIN_OUT_NAME:-installer-6.6.156}
 TARKIN_VARIANT=$TARKIN_OUT_NAME
 KSRC=$WORK/src/linux-$TARKIN_VARIANT
 KOUT=$WORK/kbuild-$TARKIN_VARIANT
@@ -24,7 +24,7 @@ KOUT_IMG=$WORK/out-$TARKIN_VARIANT
 PACK=$WORK/pack-$TARKIN_VARIANT
 REPO_OUT=$REPO/out/$TARKIN_OUT_NAME
 PATCH_DIR=$REPO/kernel/patches-6.6.147
-MANIFEST=$REPO/kernel/manifest-bedb975a6d17.json
+MANIFEST=$REPO/kernel/manifest-$KERNEL_REF_SHORT.json
 KERNEL_TAR=$DL/kernel-${KERNEL_REF_SHORT}.tar.gz
 KERNEL_SOURCE_URL="https://chromium.googlesource.com/chromiumos/third_party/kernel/+archive/${KERNEL_REF}.tar.gz"
 

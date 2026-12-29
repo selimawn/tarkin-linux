@@ -1,6 +1,6 @@
 # Support matériel du Tarkin
 
-Le matériel testé est un ASUS Tarkin Skywalker SKU 4101 avec un SoC MediaTek MT8189. Les trois distributions partagent le même noyau ChromiumOS 6.6.147, ses modules et la configuration matérielle. Les pilotes chargent les fichiers sous `/lib/firmware` en RAM.
+Le matériel testé est un ASUS Tarkin Skywalker SKU 4101 avec un SoC MediaTek MT8189. Les trois distributions partagent le même noyau, ses modules et la configuration matérielle. Les essais ci-dessous ont été menés avec ChromiumOS 6.6.147. L’alpha 6.6.156 doit être validée sur le Chromebook. Les pilotes chargent les fichiers sous `/lib/firmware` en RAM.
 
 | Sous-système | Correctifs et état |
 | --- | --- |

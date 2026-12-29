@@ -78,6 +78,8 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIsNone(releases.newer('ubuntu', '6.6.149-tarkin', 'tarkin-v1.9.9'))
             with stub():
                 self.assertIsNone(releases.newer('ubuntu', '6.6.147-tarkin', 'tarkin-v1.10.0'))
+            with stub():
+                self.assertIsNotNone(releases.newer('ubuntu', '6.6.148-tarkin', 'tarkin-v1.10.0-alpha.1'))
             profile['kernel'] = '6.6.147-tarkin'
             with stub(), self.assertRaisesRegex(ValueError, 'correspondent'):
                 releases.newer('ubuntu', '6.6.147-tarkin', 'tarkin-v1.9.9')

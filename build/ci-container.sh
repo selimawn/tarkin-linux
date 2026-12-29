@@ -9,6 +9,6 @@ if ! docker image inspect tarkin-ci >/dev/null 2>&1; then
 fi
 docker run --rm --privileged --tmpfs /work/.secrets:ro \
     -v "$PWD:/work" -v "$state:/w" -v "$state/nix:/nix" \
-    -e JOBS=4 -e KERNEL_TREE=installer-6.6.147 -e TARKIN_GITHUB_REPO="${GITHUB_REPOSITORY:?}" \
+    -e JOBS=4 -e KERNEL_TREE=installer-6.6.156 -e TARKIN_GITHUB_REPO="${GITHUB_REPOSITORY:?}" \
     -e TARKIN_RELEASE_TAG -e TARKIN_CI_PACK=1 -e TARKIN_COMPRESS_USB=0 \
     tarkin-ci bash -ec 'cd /work; test "$(uname -m)" = aarch64; exec bash -ec "$1"' ci "${1:?}"
