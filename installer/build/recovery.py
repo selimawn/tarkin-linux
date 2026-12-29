@@ -27,7 +27,7 @@ def extract(n, tmp):
     if field('l') != label or field('t').lower() != kind or int(field('s')) != sectors:
         raise ValueError(f'Skywalker: unexpected partition {n}')
     sp.run(['dd', 'if='+str(image), 'of='+str(target), 'iflag=skip_bytes,count_bytes',
-            'bs=4M', 'skip='+str(int(field('b'))*512), 'count='+str(sectors*512), 'status=none'], check=True)
+            'bs=4M', 'conv=sparse', 'skip='+str(int(field('b'))*512), 'count='+str(sectors*512), 'status=none'], check=True)
     if target.stat().st_size != sectors*512:
         raise ValueError('Truncated recovery partition')
     return target

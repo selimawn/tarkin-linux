@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Offline Tarkin setup. All user interaction happens on the local console."""
+from contextlib import ExitStack
 import curses as c
 import os
 import signal
@@ -136,6 +137,34 @@ class Console:
         self.s.refresh()
 
     def install(self, mode=None):
+        with ExitStack() as stack:
+            self.install_from(stack, mode)
+
+    def choose_online(self, stack, system, plan, item):
+        if not item['kernel'] or not item['release']:
+            return None
+        if self.menu('Source de l’installation', [
+                ('Utiliser la clé', 'Installer les fichiers déjà disponibles hors ligne.'),
+                ('Vérifier sur GitHub', 'Chercher un noyau et un profil plus récents pour cette distribution.')]) == 0:
+            return None
+        self.progress('Recherche d’une version compatible sur GitHub', 0)
+        try:
+            update = releases.newer(system, item['kernel'], item['release'])
+            if update and update.bytes <= plan.root_size*512:
+                if self.menu('Version GitHub ' + update.tag, [
+                        ('Utiliser la clé', 'Garder les fichiers embarqués.'),
+                        ('Utiliser la version GitHub', f'Télécharger le noyau {update.kernel} et le profil associé.')],
+                        f'Noyau sur la clé · {item["kernel"]}    Publication · {item["release"]}') == 1:
+                    return releases.stage(update, stack, self.progress)
+            elif update:
+                self.info('Profil trop volumineux', 'Installation depuis les fichiers de la clé.')
+            else:
+                self.info('Aucune version plus récente compatible', 'Installation depuis les fichiers de la clé.')
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.info('GitHub indisponible', str(exc) + '\nInstallation depuis les fichiers de la clé.')
+        return None
+
+    def install_from(self, stack, mode=None):
         system = tuple(DISTROS)[self.menu('Quel système souhaites-tu installer ?', list(DISTROS.values()),
             'Les trois images ARM64 sont sur la clé. Le noyau Tarkin reste commun.')]
         if mode is None:
@@ -155,6 +184,7 @@ class Console:
         self.progress('Contrôle de la machine, du disque et de la table GPT', 0)
         plan, old = disk.inspect(mode, gib)
         item = disk.verify(system, plan, self.progress)
+        online = self.choose_online(stack, system, plan, item)
         wifi = False
         if list(disk.Path('/etc/NetworkManager/system-connections').glob('*.nmconnection')):
             wifi = self.menu('Profils Wi-Fi de la session', [
@@ -177,8 +207,9 @@ class Console:
             effect = 'Toutes les partitions et données seront supprimées, y compris ChromeOS.'
         else:
             effect = 'Toutes les données Linux seront effacées. Les partitions ChromeOS restent en place.\nLinux sera essayé une fois.'
+        source = f'GitHub {online.update.tag}' if online else 'Image sur la clé'
         answer = self.ask('Dernière confirmation',
-            f'{DISTROS[system][0]}\neMMC interne  ·  {disk.DISK}  ·  {plan.sectors/disk.GIB:.1f} Gio\n'
+            f'{DISTROS[system][0]} · {source}\neMMC interne  ·  {disk.DISK}  ·  {plan.sectors/disk.GIB:.1f} Gio\n'
             f'Partition Linux  ·  {plan.root_size/disk.GIB:.1f} Gio\n\n{effect}\n'
             'Écriture du système, relecture SHA-256, puis activation du noyau.\n'
             f'Chargeur branché et sauvegarde faite ? Saisis {word} pour continuer.')
@@ -190,7 +221,7 @@ class Console:
         # Do not let Ctrl+C interrupt partitioning or return to an active prompt.
         previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
         try:
-            disk.deploy(disk.DISK, plan, old, system, item, hashed, wifi, self.progress)
+            disk.deploy(disk.DISK, plan, old, system, item, hashed, wifi, self.progress, online=online)
         finally:
             signal.signal(signal.SIGINT, previous)
         c.flushinp()
@@ -264,7 +295,7 @@ class Console:
                     return
             except (Back, KeyboardInterrupt):
                 continue
-            except (RuntimeError, ValueError, OSError, KeyError, sp.SubprocessError) as exc:
+            except (RuntimeError, ValueError, OSError, KeyError, TypeError, sp.SubprocessError) as exc:
                 self.info('Opération interrompue', str(exc)+'\n\nCtrl+T ouvre le terminal de dépannage.')
 
 

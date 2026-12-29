@@ -1,4 +1,5 @@
 """Host-only tests. Never call system utilities or open any block device."""
+from contextlib import ExitStack
 import hashlib
 import io
 import json
@@ -109,6 +110,7 @@ class StorageTests(unittest.TestCase):
 
     def test_fresh_confirmation_names_the_cost_and_first_boot(self):
         screen = Mock()
+        screen.choose_online.return_value = None
         screen.menu.side_effect = [2,0,1]
         screen.ask.side_effect = ['longpassword','longpassword','']
         p = s.plan('fresh', 243204096, gib=64)
@@ -116,12 +118,21 @@ class StorageTests(unittest.TestCase):
                 patch.object(s, 'command'), patch.object(s, 'deploy') as deploy, patch.object(s, 'Path') as path:
             path.return_value.glob.return_value = []
             with self.assertRaises(installer.Back):
-                installer.Console.install(screen)
+                installer.Console.install_from(screen, ExitStack())
             inspect.assert_called_once_with('fresh',64)
             text = screen.ask.call_args.args[1]
             for term in ('NixOS', '64 Gio', '51.8 Gio', 'EFFACEMENT TOTAL', 'en premier', 'REINSTALLER'):
                 self.assertIn(term,text)
             deploy.assert_not_called()
+
+    def test_online_failure_precedes_partition_write(self):
+        plan = s.plan('erase', 243204096)
+        online = Mock()
+        online.update.system = 'debian'
+        with patch.object(s, 'verify_online', side_effect=RuntimeError('profil invalide')), \
+                patch.object(s, 'partition') as partition, self.assertRaisesRegex(RuntimeError, 'profil invalide'):
+            s.deploy(s.DISK, plan, None, 'debian', {}, 'hash', False, Mock(), online=online)
+        partition.assert_not_called()
 
     def test_erase_keeps_backup_gpt(self):
         p = s.plan('erase', 64*s.GIB)
@@ -140,6 +151,7 @@ class StorageTests(unittest.TestCase):
                                               ('fresh', None, [0, 0, 0], 'EFFACER'),
                                               ('repair', chromeos(), [0], 'EFFACER')]:
             screen = Mock()
+            screen.choose_online.return_value = None
             screen.menu.side_effect = choices
             screen.ask.side_effect = ['longpassword', 'longpassword', wrong]
             plan = s.plan(mode, 243204096, layout, 32)
@@ -148,11 +160,12 @@ class StorageTests(unittest.TestCase):
                     patch.object(s, 'Path') as path:
                 path.return_value.glob.return_value = []
                 with self.assertRaises(installer.Back):
-                    installer.Console.install(screen, mode if mode == 'repair' else None)
+                    installer.Console.install_from(screen, ExitStack(), mode if mode == 'repair' else None)
                 deploy.assert_not_called()
 
     def test_change_after_confirmation_aborts(self):
         screen = Mock()
+        screen.choose_online.return_value = None
         screen.menu.side_effect = [1, 1]
         screen.ask.side_effect = ['longpassword', 'longpassword', 'EFFACER']
         plans = [(s.plan('erase', capacity*s.GIB), None) for capacity in (64, 32)]
@@ -161,5 +174,5 @@ class StorageTests(unittest.TestCase):
                 patch.object(s, 'Path') as path:
             path.return_value.glob.return_value = []
             with self.assertRaisesRegex(RuntimeError, 'disque a changé'):
-                installer.Console.install(screen)
+                installer.Console.install_from(screen, ExitStack())
             deploy.assert_not_called()

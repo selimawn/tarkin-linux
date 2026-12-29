@@ -20,3 +20,10 @@ Le chemin HEVC mono-cœur a besoin à la fois du patch noyau et de [la correctio
 Le décodeur MediaTek expose H.264, VP9 et HEVC. Il annonce les profils HEVC Main et Main 10. Les anciens essais Ubuntu ont décodé du HEVC 4K avec le pilote VA-API du projet. Sur NixOS minimal, la sonde V4L2 confirme l’interface noyau et les profils, mais le rendu et le décodage d’une vidéo avec VA-API restent à tester. AV1 est décodé par logiciel sur cette cible.
 
 Pour un diagnostic simple, vérifie les pilotes attachés sous `/sys/class/drm` et interroge le décodeur découvert avec `v4l2-ctl --list-devices`. Évite de lire `clk_summary` ou d’accéder directement aux registres VDEC. Sur ce SoC, une lecture d’un bloc dont l’horloge est coupée a déjà bloqué la machine.
+
+
+## Énergie et radio
+
+Le noyau sélectionne `schedutil` pour faire varier la fréquence des CPU en fonction de la charge. L’installateur, Debian et Ubuntu appliquent également ce choix au démarrage. NixOS utilise son réglage `powerManagement.cpuFreqGovernor`. Lis `/sys/devices/system/cpu/cpufreq/policy*/scaling_governor` pour vérifier la politique réellement active.
+
+Sur MT7925E, la clé et les systèmes installés désactivent l’ASPM du pilote. NetworkManager désactive aussi la mise en veille Wi-Fi par défaut pour ce pilote. Un profil de connexion explicite peut surcharger ce réglage. Le relevé fourni montre une amélioration de latence avec les deux réglages, mais la bande est passée de 5 à 2,4 GHz pendant le test. La stabilité en 5 GHz, la reprise après veille et l’impact sur l’autonomie restent à mesurer.

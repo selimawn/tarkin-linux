@@ -1,13 +1,16 @@
-"""Read-only release discovery. No downloaded data is executed or installed."""
+"""Discover paired install profiles and kernels in the configured GitHub release."""
 import hashlib
 import json
 import tempfile
+import shutil
+from dataclasses import dataclass
 from pathlib import Path
 import re
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 REPO_FILE = Path('/etc/tarkin-github-repo')
+DEFAULT_REPO = 'selimawn/tarkin-linux'
 REPOSITORY = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}\Z')
 TAG = re.compile(r'tarkin-v[0-9][A-Za-z0-9._-]{0,60}\Z')
 ASSETS = {'tarkin-kernel-arm64.tar.xz', 'tarkin-distributions.json',
@@ -26,16 +29,22 @@ def fetch(url, limit):
     return data
 
 
-def latest():
-    repo = REPO_FILE.read_text().strip() if REPO_FILE.is_file() else ''
-    if not REPOSITORY.fullmatch(repo):
-        raise ValueError('Aucun dépôt GitHub configuré lors de la construction de cette clé.')
+def release_assets(repo):
     release = json.loads(fetch(f'https://api.github.com/repos/{repo}/releases/latest', 128*1024))
     tag = release['tag_name']
     assets = {asset['name'] for asset in release['assets']}
-    if not TAG.fullmatch(tag) or not ASSETS <= assets:
+    if not TAG.fullmatch(tag):
+        raise ValueError('Tag de publication Tarkin invalide.')
+    return tag, assets, f'https://github.com/{repo}/releases/download/{quote(tag, safe="")}'
+
+
+def latest():
+    repo = REPO_FILE.read_text().strip() if REPO_FILE.is_file() else DEFAULT_REPO
+    if not REPOSITORY.fullmatch(repo):
+        raise ValueError('Aucun dépôt GitHub configuré lors de la construction de cette clé.')
+    tag, assets, downloads = release_assets(repo)
+    if not ASSETS <= assets:
         raise ValueError('La dernière publication GitHub ne contient pas les fichiers Tarkin attendus.')
-    downloads = f'https://github.com/{repo}/releases/download/{quote(tag, safe="")}'
     version = fetch(downloads + '/kernel-release.txt', 128).decode().strip()
     if not re.fullmatch(r'[A-Za-z0-9._+-]{1,80}', version):
         raise ValueError('Version du noyau invalide.')
@@ -87,3 +96,88 @@ def download(base, name, report):
             raise ValueError('Empreinte de l’archive différente du manifeste GitHub.')
         pending.replace(target)
     return target
+
+
+@dataclass(frozen=True)
+class InstallUpdate:
+    tag: str
+    kernel: str
+    base: str
+    system: str
+    kernel_bytes: int
+    kernel_sha256: str
+    bytes: int
+    raw: str
+    packed_bytes: int
+    packed_sha256: str
+
+
+@dataclass(frozen=True)
+class InstallFiles:
+    update: InstallUpdate
+    kernel: Path
+    root: Path
+
+
+def version(value, prefix='', suffix=''):
+    match = re.fullmatch(re.escape(prefix) + r'([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})' + suffix, value)
+    if not match:
+        raise ValueError('Version de publication ou de noyau invalide.')
+    return tuple(map(int, match.groups()))
+
+
+def newer(system, local_kernel, local_tag):
+    repo = REPO_FILE.read_text().strip() if REPO_FILE.is_file() else DEFAULT_REPO
+    if not REPOSITORY.fullmatch(repo):
+        raise ValueError('Dépôt GitHub invalide.')
+    tag, assets, base = release_assets(repo)
+    required = {'tarkin-install.json', 'tarkin-emmc-kernel.bin', system+'.zst'}
+    if not required <= assets:
+        return None
+    if version(tag, 'tarkin-v') <= version(local_tag, 'tarkin-v'):
+        return None
+    data = json.loads(fetch(base+'/tarkin-install.json', 16384))
+    if data['schema'] != 1 or data['target'] != 'tarkin-4101-arm64' or data['tag'] != tag:
+        raise ValueError('Publication incompatible avec cette clé.')
+    kernel = data['kernel']
+    if version(kernel, suffix=r'[A-Za-z0-9._+-]{0,40}') < version(local_kernel, suffix=r'[A-Za-z0-9._+-]{0,40}'):
+        return None
+    profile = data['profiles'][system]
+    if profile['kernel'] != kernel:
+        raise ValueError('Le profil et le noyau ne correspondent pas.')
+    for size, limit in ((data['kernel_bytes'], 64*1024**2), (profile['bytes'], 8*1024**3),
+                        (profile['packed_bytes'], 2*1024**3-1)):
+        if type(size) is not int or not 0 < size <= limit:
+            raise ValueError('Taille de publication invalide.')
+    for digest in (data['kernel_sha256'], profile['raw'], profile['packed_sha256']):
+        if not re.fullmatch(r'[0-9a-f]{64}', digest):
+            raise ValueError('Empreinte de publication invalide.')
+    return InstallUpdate(tag, kernel, base, system, data['kernel_bytes'], data['kernel_sha256'],
+                         profile['bytes'], profile['raw'], profile['packed_bytes'], profile['packed_sha256'])
+
+
+def download_exact(url, path, size, expected, report):
+    req = Request(url, headers={'User-Agent': 'Tarkin-Installer', 'Accept-Encoding': 'identity'})
+    h = hashlib.sha256()
+    total = 0
+    with urlopen(req, timeout=30) as response, path.open('xb') as f:
+        while block := response.read(1024**2):
+            total += len(block)
+            if total > size:
+                raise ValueError('Téléchargement plus volumineux que prévu.')
+            h.update(block)
+            f.write(block)
+            report('Téléchargement de ' + path.name, total*100//size)
+    if total != size or h.hexdigest() != expected:
+        raise ValueError('Taille ou empreinte du téléchargement incorrecte.')
+
+
+def stage(update, stack, report):
+    DOWNLOADS.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if shutil.disk_usage(DOWNLOADS).free < update.kernel_bytes + update.packed_bytes + 32*1024**2:
+        raise OSError('Pas assez de place libre sur la clé pour télécharger ce profil.')
+    path = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='.install-', dir=DOWNLOADS)))
+    kernel, root = path/'kernel.bin', path/(update.system+'.zst')
+    download_exact(update.base+'/tarkin-emmc-kernel.bin', kernel, update.kernel_bytes, update.kernel_sha256, report)
+    download_exact(update.base+'/'+root.name, root, update.packed_bytes, update.packed_sha256, report)
+    return InstallFiles(update, kernel, root)

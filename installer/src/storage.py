@@ -215,7 +215,7 @@ def verify(system, p, report):
     require('tarkin.catalog='+hashlib.sha256(raw).hexdigest() in Path('/proc/cmdline').read_text().split(),
             'Catalogue différent de celui du noyau USB.')
     catalog = json.loads(raw)
-    item = catalog[system]
+    item = {**catalog[system], 'kernel': catalog.get('kernel'), 'release': catalog.get('release')}
     require(0 < item['bytes'] <= p.root_size*512, 'Image trop volumineuse.')
     names = ['kernel.bin', system+'.zst', 'tarkin-boot']
     if p.mode == 'fresh':
@@ -237,6 +237,24 @@ def verify(system, p, report):
                     'Image altérée. Recréez la clé USB.')
     require(0 < (PAYLOAD/'kernel.bin').stat().st_size <= 64*1024**2, 'Noyau invalide.')
     return item
+
+
+def verify_online(files, p, report):
+    update = files.update
+    require(update.bytes <= p.root_size*512, 'Image GitHub trop volumineuse.')
+    for path, size, expected in ((files.kernel, update.kernel_bytes, update.kernel_sha256),
+                                 (files.root, update.packed_bytes, update.packed_sha256)):
+        require(path.is_file() and not path.is_symlink() and path.stat().st_size == size,
+                'Téléchargement incomplet.')
+        with path.open('rb') as f:
+            require(digest(f, size, report, 'Vérification de '+path.name) == expected,
+                    'Téléchargement altéré.')
+    with sp.Popen(['zstd', '-dc', files.root], stdout=sp.PIPE, stderr=sp.DEVNULL) as proc:
+        raw = digest(proc.stdout, update.bytes, report, 'Vérification du profil décompressé')
+        if proc.stdout.read(1):
+            proc.kill()
+            raise RuntimeError('Profil GitHub décompressé trop volumineux.')
+        require(proc.wait() == 0 and raw == update.raw, 'Profil GitHub décompressé invalide.')
 
 
 def write_image(node, image, item, report, label):
@@ -314,9 +332,12 @@ def install_chromeos(disk, files, report):
         command('e2fsck', '-fn', node)
 
 
-def deploy(disk, p, old, system, item, password_hash, wifi, report):
+def deploy(disk, p, old, system, item, password_hash, wifi, report, online=None):
     if p.mode == 'fresh':
         require('chromeos' in item and old is None, 'Récupération non vérifiée.')
+    if online:
+        require(online.update.system == system, 'Profil GitHub incompatible.')
+        verify_online(online, p, report)
     report('Préparation des partitions', 0)
     partition(disk, p, old)
     if p.mode == 'fresh':
@@ -328,14 +349,17 @@ def deploy(disk, p, old, system, item, password_hash, wifi, report):
             require(node.is_block_device() and int(command('blockdev', '--getsz', node)) == size
                     and int((Path('/sys/class/block') / node.name / 'start').read_text()) == start,
                     'Géométrie Linux inattendue.')
-    write_root(root, PAYLOAD/(system+'.zst'), item, report)
+    if online:
+        write_root(root, online.root, {'bytes': online.update.bytes, 'raw': online.update.raw}, report)
+    else:
+        write_root(root, PAYLOAD/(system+'.zst'), item, report)
     report('Configuration du compte et du démarrage', 0)
     with mounted(root) as target:
         provision(target, system, password_hash, wifi)
     command('mkfs.fat', '-F', '32', '-n', 'TARKININV', data)
     with mounted(data) as target:
         shutil.copyfile(PAYLOAD/'tarkin-boot', target/'tarkin-boot')
-    blob = (PAYLOAD/'kernel.bin').read_bytes()
+    blob = (online.kernel if online else PAYLOAD/'kernel.bin').read_bytes()
     with kernel.open('r+b', buffering=0) as f:
         require(f.write(blob) == len(blob), 'Écriture du noyau incomplète.')
         os.fsync(f.fileno())

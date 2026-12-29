@@ -16,16 +16,26 @@ cp "$REPO_OUT/patch-status.txt" "$stage/"
 cp "$KOUT"/arch/arm64/boot/dts/mediatek/*.dtb "$KOUT"/arch/arm64/boot/dts/mediatek/*.dtbo "$stage/dtbs/"
 make -C "$KSRC" O="$KOUT" ARCH=arm64 INSTALL_MOD_PATH="$stage/modules" INSTALL_MOD_STRIP=1 modules_install
 find "$stage/modules" -type l \( -name build -o -name source \) -delete
-# Export the corrected SCP data without treating it as system firmware to flash.
+# Firmware is loaded by Linux, never written to the Chromebook firmware.
+cp -a firmware/mediatek firmware/regulatory.* firmware/LICENCE.mediatek "$stage/firmware/"
 scp_image="$stage/firmware/mediatek/mt8189/scp.img"
 python3 tools/scp/patch-scp-hevc.py "$SCP_FW_DL" "$scp_image"
 echo "$SCP_FW_PATCHED_SHA256  $scp_image" | sha256sum --check
-cp firmware/LICENCE.mediatek "$stage/firmware/"
+cp "$SCP_FW_DL" "$scp_image.orig"
 make -s -C "$KSRC" O="$KOUT" ARCH=arm64 kernelrelease > "$stage/kernel-release.txt"
+mkdir -p /w/installer/payload
+TARKIN_KERNEL_ONLY=/w/installer/payload/kernel.bin TARKIN_DISK_ENV=/work/installer/build/emmc.env \
+    TARKIN_IMAGE="$KOUT_IMG/Image" TARKIN_INITRAMFS="$KOUT_IMG/initramfs.cpio.gz" TARKIN_DT="$stage/dtbs" \
+    ./build/pack-boot-image.sh
+cp /w/installer/payload/kernel.bin "$stage/kernel.bin"
+cp "$stage/kernel.bin" "$export_dir/tarkin-emmc-kernel.bin"
+mkdir "$stage/tools"
+cp kernel/initramfs-src/{evread,tarkin-gpt-list,tarkin-readfile,tarkin-syscollect} "$stage/tools/"
+cp "$(command -v dtc)" "$stage/tools/"
 tar -C "$stage" -cJf "$export_dir/tarkin-kernel-arm64.tar.xz" .
 tar -cJf "$export_dir/tarkin-distributions.tar.xz" installer/distros/nixos/configuration.nix \
   installer/build/{nixos,nix-env,ubuntu,base,payloads}.sh installer/distros/ubuntu/ installer/distros/debian/
 cp installer/distributions.json "$export_dir/tarkin-distributions.json"
 cp "$stage/kernel-release.txt" "$export_dir/"
 cd "$export_dir"
-sha256sum tarkin-kernel-arm64.tar.xz tarkin-distributions.tar.xz tarkin-distributions.json kernel-release.txt > SHA256SUMS
+sha256sum tarkin-emmc-kernel.bin tarkin-kernel-arm64.tar.xz tarkin-distributions.tar.xz tarkin-distributions.json kernel-release.txt > SHA256SUMS

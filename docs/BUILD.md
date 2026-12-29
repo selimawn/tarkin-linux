@@ -30,4 +30,17 @@ Les tests unitaires couvrent la GPT, les confirmations, les refus et les publica
 
 ## GitHub Actions
 
-[Installer checks](../.github/workflows/checks.yml) lance les tests lors des envois et des pull requests. [Build Tarkin kernel](../.github/workflows/kernel.yml) compile sur un runner ARM64. Un lancement manuel produit une archive de CI. Un tag `tarkin-v*` publie le paquet noyau, l’initramfs, les DTB, les modules et les sources des profils, avec `SHA256SUMS`. La release noyau ne contient pas l’image USB complète.
+[Installer checks](../.github/workflows/checks.yml) lance les tests lors des envois et des pull requests. [Build Tarkin kernel and USB](../.github/workflows/kernel.yml) utilise un runner ARM64 par étape. Il compile le noyau une fois, puis les trois tâches de distribution réutilisent ses modules et ses fichiers de firmware. Une tâche prépare la récupération Skywalker. La dernière assemble et vérifie la clé USB avec ces mêmes artefacts.
+
+Un lancement manuel produit des artefacts de CI. Renseigner `release_tag` lors du lancement, ou pousser un tag `tarkin-vMAJOR.MINOR.PATCH`, publie une release après la réussite de toutes les étapes.
+
+- **Noyau** · `tarkin-kernel-arm64.tar.xz` contient le noyau, les DTB, l’initramfs et les modules. `tarkin-emmc-kernel.bin` est le noyau signé au format de démarrage interne.
+- **Profils** · Les fichiers `ubuntu.zst`, `debian.zst` et `nixos.zst` sont les images de système prêtes pour l’installateur. `tarkin-distributions.tar.xz` contient les configurations et scripts source des profils. `tarkin-install.json` associe chaque profil au noyau exact de la release.
+- **Clé USB** · Télécharge toutes les parties numérotées et le fichier `tarkin-installer.img.sha256`. Reconstitue l’image brute avec la commande ci-dessous. Le découpage permet de respecter la limite par fichier de GitHub Releases.
+
+```sh
+cat tarkin-installer.img.xz.part-* | xz -dc > tarkin-installer.img
+shasum -a 256 -c tarkin-installer.img.sha256
+```
+
+Le build ne dépend d’aucun cache de ton Mac. Les branches locales et les builds manuels sans tag indiquent une version embarquée `tarkin-v0.0.0` par défaut. Pour reproduire la sélection réseau d’une version précise, spécifie `TARKIN_RELEASE_TAG` au build.

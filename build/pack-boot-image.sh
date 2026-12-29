@@ -35,7 +35,6 @@ case "$OUT" in /dev/*) echo "refusing block device" >&2; exit 1;; esac
 need() { command -v "$1" >/dev/null || { echo "outil manquant: $1" >&2; exit 1; }; }
 need cgpt; need futility; need mkimage; need lz4; need mke2fs; need mkfs.fat; need mcopy
 [ -f "$IMAGE" ] && [ -f "$RD" ] || { echo "Image ou initramfs manquant" >&2; exit 1; }
-[ -x "$ROOTFS/sbin/init" ] || { echo "rootfs manquant" >&2; exit 1; }
 [ -f "$KEYS/kernel.keyblock" ] || { echo "clés vboot dev manquantes dans $KEYS" >&2; exit 1; }
 
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1762646400}
@@ -77,6 +76,7 @@ if [ -n "${TARKIN_KERNEL_ONLY:-}" ]; then
 fi
 
 # 4. GPT
+[ -x "$ROOTFS/sbin/init" ] || { echo "rootfs manquant" >&2; exit 1; }
 rm -f "$OUT"
 truncate -s "$IMAGE_BYTES" "$OUT"
 cgpt create "$OUT"
@@ -97,19 +97,11 @@ if [ -n "${TARKIN_FAT_README:-}" ] && [ -f "$TARKIN_FAT_README" ]; then
 	mcopy -o -i "$OUT@@$((DATA_START * 512))" "$TARKIN_FAT_README" ::README.TXT
 fi
 
-# 6. ext4 rootfs via mke2fs -d (no loop device / no mmc)
-ROOT_IMG=$B/rootfs.ext4
-ROOT_BYTES=$((ROOT_SIZE * 512))
-rm -f "$ROOT_IMG"
-truncate -s "$ROOT_BYTES" "$ROOT_IMG"
-rm -rf "$ROOTFS/dev"
-mkdir -p "$ROOTFS/dev"
-mke2fs -t ext4 -F -L TARKIN-ROOT \
-  -m 1 -E lazy_itable_init=0,lazy_journal_init=0,discard=0 \
-  -d "$ROOTFS" "$ROOT_IMG"
-mkdir -p "$ROOTFS/dev"
-dd if="$ROOT_IMG" of="$OUT" bs=512 seek="$ROOT_START" conv=notrunc status=progress
-rm -f "$ROOT_IMG"
+# 6. Format ext4 inside the regular image at the GPT start offset.
+# Providing the block count keeps mke2fs clear of the backup GPT.
+mke2fs -b 4096 -t ext4 -F -L TARKIN-ROOT -m 1 \
+  -E "offset=$((ROOT_START*512)),lazy_itable_init=0,lazy_journal_init=0,discard=0" \
+  -d "$ROOTFS" "$OUT" "$((ROOT_SIZE/8))"
 
 OUTDIR=${REPO_OUT:-$REPO/out}
 mkdir -p "$OUTDIR"

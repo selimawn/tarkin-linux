@@ -1,47 +1,168 @@
-name: Build Tarkin kernel
+name: Build Tarkin kernel and USB
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional: publish a new tarkin-vMAJOR.MINOR.PATCH after all builds pass'
+        required: false
+        type: string
   push:
     tags: ['tarkin-v*']
 permissions:
   contents: read
+
 jobs:
-  build:
+  kernel:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Build kernel, DTBs, modules and initramfs
-        run: |
-          docker build -t tarkin-kernel-builder build
-          docker run --rm --tmpfs /work/.secrets:ro \
-            -v "$PWD:/work" -v tarkin-kernel-work:/w \
-            -e KERNEL_TREE=installer-6.6.147 tarkin-kernel-builder bash -ec '
-              bash installer/build/kernel.sh
-              bash build/export-kernel.sh
-            '
+      - run: build/ci-container.sh 'bash installer/build/kernel.sh && bash build/export-kernel.sh'
       - uses: actions/upload-artifact@v4
         with:
-          name: tarkin-kernel-arm64
+          name: tarkin-kernel
           path: out/kernel-release/
           if-no-files-found: error
+          compression-level: 0
+
+  profiles:
+    needs: kernel
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [debian, ubuntu, nixos]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: tarkin-kernel
+          path: out/kernel-release/
+      - env:
+          DISTRO: ${{ matrix.distro }}
+        run: |
+          build/ci-container.sh "
+            bash installer/build/use-kernel.sh
+            case '$DISTRO' in
+              debian) bash installer/build/base.sh ;;
+              ubuntu) bash installer/build/ubuntu.sh ;;
+              nixos) bash installer/build/nix-env.sh && bash installer/build/nixos.sh ;;
+            esac
+            bash installer/build/payloads.sh '$DISTRO'
+            mkdir -p out/profile
+            mv /w/installer/payload/'$DISTRO'.{zst,json} out/profile/
+          "
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tarkin-profile-${{ matrix.distro }}
+          path: out/profile/
+          if-no-files-found: error
+          compression-level: 0
+
+  recovery:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          build/ci-container.sh '
+            bash installer/build/recovery.sh
+            mkdir -p out/recovery
+            mv /w/installer/payload/{chromeos-*.zst,recovery.json} out/recovery/
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tarkin-recovery
+          path: out/recovery/
+          if-no-files-found: error
+          compression-level: 0
+
+  usb:
+    needs: [kernel, profiles, recovery]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: tarkin-kernel
+          path: out/kernel-release/
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tarkin-profile-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/tarkin/installer/payload
+      - uses: actions/download-artifact@v4
+        with:
+          name: tarkin-recovery
+          path: ${{ runner.temp }}/tarkin/installer/payload
+      - name: Assemble and verify the bootable USB
+        env:
+          REQUESTED_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then REQUESTED_TAG=$GITHUB_REF_NAME; fi
+          export TARKIN_RELEASE_TAG=${REQUESTED_TAG:-tarkin-v0.0.0}
+          [[ "$TARKIN_RELEASE_TAG" =~ ^tarkin-v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ ]]
+          build/ci-container.sh '
+            bash installer/build/use-kernel.sh
+            bash installer/build/base.sh
+            bash installer/build/pack.sh
+            bash installer/build/verify.sh
+          '
+      - name: Split the compressed USB under the release asset limit
+        run: |
+          set -o pipefail
+          mkdir -p out/usb-release
+          cd out/installer
+          grep '  tarkin-installer.img$' SHA256SUMS > ../usb-release/tarkin-installer.img.sha256
+          xz -T3 -0 -c tarkin-installer.img | split -b 1900M -d -a 2 - ../usb-release/tarkin-installer.img.xz.part-
+          cd ../usb-release
+          actual=$(cat tarkin-installer.img.xz.part-* | xz -dc | sha256sum | cut -d' ' -f1)
+          test "$actual" = "$(cut -d' ' -f1 tarkin-installer.img.sha256)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tarkin-usb-installer
+          path: out/usb-release/
+          if-no-files-found: error
+          compression-level: 0
+
   release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/tarkin-v')
-    needs: build
+    if: github.ref_type == 'tag' || inputs.release_tag != ''
+    needs: [kernel, profiles, usb]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: tarkin-kernel-arm64
-          path: release
-      - name: Publish release
+          pattern: tarkin-{kernel,profile-*,usb-installer}
+          path: artifacts
+          merge-multiple: false
+      - name: Publish one release for the USB and its online profiles
         env:
           GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ inputs.release_tag }}
         run: |
-          cd release
-          sha256sum --check SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          if [ "$GITHUB_REF_TYPE" = tag ]; then REQUESTED_TAG=$GITHUB_REF_NAME; fi
+          [[ "$REQUESTED_TAG" =~ ^tarkin-v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ ]]
+          mkdir release
+          (cd artifacts/tarkin-kernel && sha256sum -c SHA256SUMS)
+          cp artifacts/tarkin-kernel/{tarkin-*,kernel-release.txt} release/
+          mv artifacts/tarkin-profile-*/* artifacts/tarkin-usb-installer/* release/
+          python3 installer/build/release-manifest.py release "$REQUESTED_TAG"
+          (cd release && sha256sum * > SHA256SUMS)
+          args=(--target "$GITHUB_SHA" --generate-notes)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then args+=(--verify-tag); fi
+          gh release create "$REQUESTED_TAG" release/* --repo "$GITHUB_REPOSITORY" "${args[@]}"

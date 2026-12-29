@@ -8,6 +8,7 @@ getent group nixbld >/dev/null || groupadd --system nixbld
 for n in 1 2 3 4; do
     id "nixbld$n" >/dev/null 2>&1 || useradd -r -M -g nixbld -G nixbld -s /usr/sbin/nologin "nixbld$n"
 done
+mkdir -p /w/installer
 cd /w/installer
 tarball=nixexprs.tar.xz
 version=nixos-26.05.16309.505a3d0ea1cf

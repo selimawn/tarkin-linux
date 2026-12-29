@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 import hashlib
 import io
 import json
@@ -56,3 +57,41 @@ class ReleaseTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     releases.latest()
                 fetch.assert_not_called()
+
+    def test_newer_checks_target_profile_and_numeric_versions(self):
+        tag = 'tarkin-v1.10.0'
+        api = {'tag_name': tag, 'assets': [{'name': name} for name in
+               ['tarkin-install.json', 'tarkin-emmc-kernel.bin', 'ubuntu.zst']]}
+        profile = {'kernel': '6.6.148-tarkin', 'bytes': 3, 'raw': '1'*64,
+                   'packed_bytes': 3, 'packed_sha256': '2'*64}
+        data = {'schema': 1, 'target': 'tarkin-4101-arm64', 'tag': tag, 'kernel': profile['kernel'],
+                'profiles': {'ubuntu': profile}, 'kernel_bytes': 3, 'kernel_sha256': '3'*64}
+        with tempfile.TemporaryDirectory() as td, patch.object(releases, 'REPO_FILE', Path(td)/'missing'):
+            def stub():
+                return patch.object(releases, 'fetch',
+                       side_effect=[json.dumps(api).encode(), json.dumps(data).encode()])
+            with stub() as fetch:
+                update = releases.newer('ubuntu', '6.6.147-tarkin', 'tarkin-v1.9.9')
+                self.assertEqual(update.tag, tag)
+                self.assertIn('selimawn/tarkin-linux', fetch.call_args_list[0].args[0])
+            with stub():
+                self.assertIsNone(releases.newer('ubuntu', '6.6.149-tarkin', 'tarkin-v1.9.9'))
+            with stub():
+                self.assertIsNone(releases.newer('ubuntu', '6.6.147-tarkin', 'tarkin-v1.10.0'))
+            profile['kernel'] = '6.6.147-tarkin'
+            with stub(), self.assertRaisesRegex(ValueError, 'correspondent'):
+                releases.newer('ubuntu', '6.6.147-tarkin', 'tarkin-v1.9.9')
+
+    def test_stage_downloads_the_pair_and_removes_it_on_exit(self):
+        data = b'abc'
+        digest = hashlib.sha256(data).hexdigest()
+        update = releases.InstallUpdate('tarkin-v1.0.0', '6.6.147-tarkin',
+                 'https://github.com/example/tarkin/releases/download/tarkin-v1.0.0',
+                 'debian', 3, digest, 100, '1'*64, 3, digest)
+        with tempfile.TemporaryDirectory() as td, patch.object(releases, 'DOWNLOADS', Path(td)):
+            with ExitStack() as stack, patch.object(releases, 'urlopen', side_effect=[io.BytesIO(data), io.BytesIO(data)]) as http:
+                files = releases.stage(update, stack, lambda *_: None)
+                self.assertEqual(files.kernel.read_bytes(), data)
+                self.assertEqual(files.root.read_bytes(), data)
+                self.assertTrue(http.call_args_list[1].args[0].full_url.endswith('/debian.zst'))
+            self.assertEqual(list(Path(td).iterdir()), [])

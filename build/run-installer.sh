@@ -14,11 +14,14 @@ mkdir -p out/installer
 "${docker_cmd[@]}" run --rm --privileged --name tarkin-build-installer "${dns[@]}" \
     -v "$PWD:/work" --tmpfs /work/.secrets:ro \
     -v tarkin-work:/w -v tarkin-installer-nix:/nix \
-    -e TARKIN_GITHUB_REPO -e TARKIN_COMPRESS_USB -e KERNEL_TREE=installer-6.6.147 -e JOBS="${JOBS:-6}" \
+    -e TARKIN_GITHUB_REPO -e TARKIN_RELEASE_TAG -e TARKIN_COMPRESS_USB -e KERNEL_TREE=installer-6.6.147 -e JOBS="${JOBS:-6}" \
     "$image" bash -ec '
         cd /work
         test "$(uname -m)" = aarch64
-        for stage in kernel base ubuntu nix-env nixos payloads recovery pack verify; do
+        bash installer/build/kernel.sh
+        bash build/export-kernel.sh
+        bash installer/build/use-kernel.sh
+        for stage in base ubuntu nix-env nixos payloads recovery pack verify; do
             echo "=== $stage ==="
             bash "installer/build/$stage.sh"
         done

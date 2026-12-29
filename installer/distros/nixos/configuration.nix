@@ -29,6 +29,12 @@
     nft_limit
     nft_log
   '';
+  powerManagement.cpuFreqGovernor = "schedutil";
+  boot.extraModprobeConfig = "options mt7925e disable_aspm=1";
+  networking.networkmanager.settings."connection-tarkin-mt7925" = {
+    match-device = "driver:mt7925e";
+    "wifi.powersave" = 2;
+  };
   networking.nftables.enable = true;
   networking.hostName = "tarkin";
   networking.networkmanager.enable = true;

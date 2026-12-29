@@ -18,12 +18,18 @@ if [ ! -f "$file" ]; then
     python3 - "$file" <<'PY'
 from zipfile import ZipFile
 from pathlib import Path
-import sys, shutil
+import sys
 name = sys.argv[1]
 with ZipFile('skywalker.zip') as z, z.open(name) as source, open(name+'.partial','wb') as out:
-    shutil.copyfileobj(source, out, length=4*1024**2)
+    while block := source.read(4*1024**2):
+        if block.count(0) == len(block):
+            out.seek(len(block), 1)
+        else:
+            out.write(block)
+    out.truncate()
 Path(name+'.partial').replace(name)
 PY
 fi
 echo "44ad2d89e3bcd8609db7c699566e99fd8c743a1fac619ff7e3163cdc54270cdc  $file" | sha256sum -c -
+if [ "${TARKIN_CI_PACK:-0}" = 1 ]; then rm -f skywalker.zip; fi
 PYTHONPATH=/work/installer/src python3 -B /work/installer/build/recovery.py "$file"

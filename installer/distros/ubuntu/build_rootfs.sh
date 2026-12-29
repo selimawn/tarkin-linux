@@ -12,20 +12,12 @@ UBU=$A/installer/distros/ubuntu
 ROOT=${TARKIN_ROOTFS:?}
 OV_DEB=$A/installer/distros/debian/overlay
 OV_UBU=$UBU/overlay
-FW=${TARKIN_FIRMWARE_DIR:-$A/firmware}
-SCP_FW=${TARKIN_SCP_FW:-$A/dl/linux-firmware/mediatek/mt8189/scp.img}
 SRC_INIT=$A/kernel/initramfs-src
-KSRC=${TARKIN_KSRC:?}
-KOUT=${TARKIN_KOUT:?}
 KEYRING=/usr/share/keyrings/ubuntu-archive-keyring.gpg
 SUITE=noble
 MIRROR=http://ports.ubuntu.com/ubuntu-ports
 COMPONENTS=main,restricted,universe
-if [ -f "${KOUT:-}/include/config/kernel.release" ]; then
-	MODVER=$(tr -d ' \n' < "$KOUT/include/config/kernel.release")
-else
-	MODVER=6.6.147-tarkin-diag
-fi
+MODVER=$(cat /w/installer/kernel/kernel-release.txt)
 STAMP=${TARKIN_ROOTFS_STAMP:-$UBU/rootfs.stamp}
 # Persistent apt package cache on the Linux work volume (not the Mac bind-mount),
 # so later GNOME rebuilds reuse already downloaded .debs.
@@ -400,52 +392,10 @@ chr apt-get purge -y gnome-initial-setup oem-config oem-config-gtk 2>/dev/null |
 # Compile the GNOME keyboard dconf database.
 chr dconf update || true
 
-# Kernel modules for $MODVER (reuse the already-built kbuild tree).
-echo "modules_install $MODVER"
-if [ ! -s "$KOUT/modules.order" ]; then
-	echo "reconstruction de modules.order depuis les .ko"
-	( cd "$KOUT" && find . -name '*.ko' | sed 's|^./||;s/\.ko$/.o/' | LC_ALL=C sort > modules.order )
-fi
-MAKE_EXTRA="ARCH=arm64"
-# shellcheck disable=SC2086
-sudo env PATH="$PATH" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" \
-	make -C "$KSRC" O="$KOUT" $MAKE_EXTRA \
-	INSTALL_MOD_PATH="$ROOT" INSTALL_MOD_STRIP=1 modules_install
-sudo rm -f "$ROOT/lib/modules/$MODVER/build" "$ROOT/lib/modules/$MODVER/source" || true
-if command -v depmod >/dev/null 2>&1 || [ -x /sbin/depmod ]; then
-	DEPMOD=$(command -v depmod 2>/dev/null || echo /sbin/depmod)
-	sudo "$DEPMOD" -b "$ROOT" "$MODVER"
-else
-	chr depmod -a "$MODVER" || true
-fi
-
-# Official linux-firmware blobs (MT7925 Wi-Fi+BT + regulatory.db)
-sudo mkdir -p "$ROOT/lib/firmware/mediatek/mt7925"
-if [ -d "$FW/mediatek/mt7925" ]; then
-	sudo cp "$FW/mediatek/mt7925/"*.bin "$ROOT/lib/firmware/mediatek/mt7925/"
-	[ -f "$FW/LICENCE.mediatek" ] && sudo cp "$FW/LICENCE.mediatek" "$ROOT/lib/firmware/LICENCE.mediatek"
-	sudo rm -f "$ROOT/lib/firmware/regulatory.db" "$ROOT/lib/firmware/regulatory.db.p7s"
-	[ -f "$FW/regulatory.db" ] && sudo cp "$FW/regulatory.db" "$ROOT/lib/firmware/regulatory.db"
-	[ -f "$FW/regulatory.db.p7s" ] && sudo cp "$FW/regulatory.db.p7s" "$ROOT/lib/firmware/regulatory.db.p7s"
-	[ -f "$FW/regulatory.LICENSE" ] && sudo cp "$FW/regulatory.LICENSE" "$ROOT/lib/firmware/regulatory.LICENSE"
-else
-	die "firmware officiel absent: $FW/mediatek/mt7925"
-fi
-if [ -f "$SCP_FW" ]; then
-	sudo mkdir -p "$ROOT/lib/firmware/mediatek/mt8189"
-	if ! chr dpkg-divert --list /lib/firmware/mediatek/mt8189/scp.img | grep -q 'scp\.img\.orig'; then
-		sudo rm -f "$ROOT/lib/firmware/mediatek/mt8189/scp.img"
-		chr dpkg-divert --local --rename \
-			--divert /lib/firmware/mediatek/mt8189/scp.img.orig \
-			--add /lib/firmware/mediatek/mt8189/scp.img
-	fi
-	sudo cp "$SCP_FW" "$ROOT/lib/firmware/mediatek/mt8189/scp.img.orig"
-	sudo python3 "$A/tools/scp/patch-scp-hevc.py" "$SCP_FW" "$ROOT/lib/firmware/mediatek/mt8189/scp.img"
-	sudo chmod 644 "$ROOT/lib/firmware/mediatek/mt8189/scp.img" "$ROOT/lib/firmware/mediatek/mt8189/scp.img.orig"
-	[ -f "$FW/LICENCE.mediatek" ] && sudo cp "$FW/LICENCE.mediatek" "$ROOT/lib/firmware/LICENCE.mediatek"
-else
-	die "scp.img absent (lancer build/fetch-scp-firmware.sh)"
-fi
+# Retain the MediaTek firmware from this exact release across package updates.
+chr dpkg-divert --local --no-rename --divert /lib/firmware/mediatek/mt8189/scp.img.orig \
+    --add /lib/firmware/mediatek/mt8189/scp.img
+sudo bash "$A/installer/build/kernel-files.sh" "$ROOT"
 
 # Inventory + input tools (same aarch64 binaries as the initramfs)
 sudo mkdir -p "$ROOT/usr/local/sbin" "$ROOT/usr/local/bin"
@@ -453,10 +403,12 @@ for t in collect-inventory test-input tarkin-find-data tarkin-find-root \
 	tarkin-mount-data tarkin-lib.sh tarkin-early-log tarkin-signal-done \
 	sanitize.awk EXCLUSIONS.txt evread dtc tarkin-gpt-list tarkin-readfile \
 	tarkin-syscollect load-diag-modules; do
-	if [ -e "$SRC_INIT/$t" ]; then
-		sudo cp "$SRC_INIT/$t" "$ROOT/usr/local/sbin/$t"
-		sudo cp "$SRC_INIT/$t" "$ROOT/usr/local/bin/$t"
-	fi
+	source=$SRC_INIT/$t
+    if [ -f "/w/installer/kernel/tools/$t" ]; then source=/w/installer/kernel/tools/$t; fi
+    if [ -e "$source" ]; then
+        sudo cp "$source" "$ROOT/usr/local/sbin/$t"
+        sudo cp "$source" "$ROOT/usr/local/bin/$t"
+    fi
 done
 sudo chmod 755 "$ROOT/usr/local/sbin/"* "$ROOT/usr/local/bin/"* 2>/dev/null || true
 sudo chmod 644 "$ROOT/usr/local/sbin/tarkin-lib.sh" "$ROOT/usr/local/sbin/sanitize.awk" "$ROOT/usr/local/sbin/EXCLUSIONS.txt" || true

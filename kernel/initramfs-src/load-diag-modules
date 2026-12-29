@@ -15,6 +15,7 @@ mkdir -p /lib/firmware
 
 insmod_one() {
 	name=$1
+	shift
 	ko="$MODDIR/$name.ko"
 	if [ ! -f "$ko" ]; then
 		log "absent $name (ignore)"
@@ -25,7 +26,7 @@ insmod_one() {
 		return 0
 	fi
 	log "insmod $name"
-	if insmod "$ko" 2>/tmp/insmod-$name.err; then
+	if insmod "$ko" "$@" 2>/tmp/insmod-$name.err; then
 		log "OK $name"
 	else
 		# -EEXIST is fine; other errors are logged
@@ -48,7 +49,10 @@ insmod_one mt76
 insmod_one mt76-connac-lib
 insmod_one mt792x-lib
 insmod_one mt7925-common
-insmod_one mt7925e
+case " $(cat /proc/cmdline) " in
+    *" mt7925e.disable_aspm=1 "*) insmod_one mt7925e disable_aspm=1 ;;
+    *) insmod_one mt7925e ;;
+esac
 
 # Bluetooth USB MediaTek (13d3:3602, BTUSB_MEDIATEK). Optional crypto deps first.
 insmod_one ecc

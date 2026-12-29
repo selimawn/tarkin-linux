@@ -1,0 +1,12 @@
+[Unit]
+Description=Select schedutil for Tarkin CPU frequency policies
+ConditionPathExists=/sys/devices/system/cpu/cpufreq
+After=systemd-modules-load.service power-profiles-daemon.service
+Before=graphical.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'for f in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do [ -w "$f" ] || continue; if grep -qw schedutil "${f%/*}/scaling_available_governors"; then echo schedutil > "$f" || exit; fi; done'
+
+[Install]
+WantedBy=multi-user.target
