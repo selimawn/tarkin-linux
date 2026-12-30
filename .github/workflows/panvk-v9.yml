@@ -7,6 +7,7 @@ on:
       - test/panvk-v9-drm
     paths:
       - .github/workflows/panvk-v9.yml
+      - build/panvk-v9/*.patch
 
 permissions:
   contents: read
@@ -14,12 +15,17 @@ permissions:
 env:
   MESA_COMMIT: feeadb5f55f4ba14a5c5ddc84ba20177e419cffb
   NOYSZ_REPO: https://github.com/Noysz/panvk-g99-jm.git
+  NOYSZ_COMMIT: 8dac76fee309d64f666b2298e55d05ae75e215e1
 
 jobs:
   build-panvk-v9:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - name: Install ARM64 Mesa PanVK build dependencies
         run: |
           sudo apt-get update
@@ -50,8 +56,9 @@ jobs:
           git -C "$RUNNER_TEMP/mesa" remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
           git -C "$RUNNER_TEMP/mesa" fetch --depth 1 origin "$MESA_COMMIT"
           git -C "$RUNNER_TEMP/mesa" checkout -q FETCH_HEAD
-          git clone --depth 1 "$NOYSZ_REPO" "$RUNNER_TEMP/noysz"
-          git -C "$RUNNER_TEMP/noysz" rev-parse HEAD > "$RUNNER_TEMP/noysz-commit.txt"
+          git -C "$RUNNER_TEMP/noysz" init -q
+          git -C "$RUNNER_TEMP/noysz" fetch --depth 1 "$NOYSZ_REPO" "$NOYSZ_COMMIT"
+          git -C "$RUNNER_TEMP/noysz" checkout -q FETCH_HEAD
 
       - name: Apply v9 JM rendering patch while keeping upstream DRM panfrost queue/events
         run: |
@@ -82,7 +89,7 @@ jobs:
           assert dsrc.count(dold) == 1, f'Expected 1 tiler_heap create, found {dsrc.count(dold)}'
           d.write_text(dsrc.replace(dold, dnew, 1))
           PY
-          echo "Patched Mesa cleanly (kept upstream jm/panvk_vX_gpu_queue.c, jm/panvk_vX_event.c, enabled arch 9 on DRM, restored NO_MMAP on tiler_heap)."
+          git apply "$GITHUB_WORKSPACE/build/panvk-v9/0001-reset-idvs-on-resubmit.patch"
 
       - name: Configure and build libvulkan_panfrost.so (panfrost DRM only)
         run: |
@@ -125,9 +132,11 @@ jobs:
           cat > "$out/README.txt" <<EOF
           Experimental PanVK Valhall v9 (Mali-G57) driver built for Linux ARM64 DRM panfrost.
           Mesa commit : $MESA_COMMIT
-          Patch source: $NOYSZ_REPO ($(cat "$RUNNER_TEMP/noysz-commit.txt"))
+          Patch source: $NOYSZ_REPO ($NOYSZ_COMMIT)
           Patch file  : patches-upstream/0001-base-upstream-rebase-52a7497a.patch
                         (excluding jm/panvk_vX_gpu_queue.c and jm/panvk_vX_event.c to keep DRM panfrost)
+          DRM replay  : build/panvk-v9/0001-reset-idvs-on-resubmit.patch
+          Tarkin build: $GITHUB_SHA
 
           Safe non-destructive test on Tarkin (does NOT overwrite system Mesa):
             tar -xzf ... # or unzip artifact into /tmp/panvk-v9

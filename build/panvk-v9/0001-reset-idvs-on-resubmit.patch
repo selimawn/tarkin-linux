@@ -1,0 +1,73 @@
+panvk/jm: Restore v9 IDVS descriptors before replaying a DRM batch
+
+Adapt the reset and synchronization from ut-slayer/mesa-panvk-g57 commits
+c0f8357985ac and 7001ff6e32d3 to the DRM queue in Mesa feeadb5f. Keep the
+initial descriptor setup supplied by the Noysz patch.
+
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -29,7 +29,7 @@
+ 
+ #include "drm-uapi/panfrost_drm.h"
+ 
+-static void
++static VkResult
+ panvk_queue_submit_batch(struct panvk_gpu_queue *queue,
+                          struct panvk_cmd_buffer *cmdbuf,
+                          struct panvk_batch *batch, uint32_t *bos,
+@@ -43,8 +43,31 @@
+ 
+    /* Reset the batch if it's already been issued */
+    if (batch->issued) {
+-      util_dynarray_foreach(&batch->jobs, void *, job)
+-         memset((*job), 0, 4 * 4);
++#if PAN_ARCH == 9
++      /* The queue fence includes the previous execution of this batch. */
++      ret = drmSyncobjWait(dev->drm_fd, &queue->sync, 1, INT64_MAX, 0, NULL);
++      if (ret)
++         return vk_queue_set_lost(&queue->vk,
++                                  "Failed to wait before reissuing JM batch (%d)",
++                                  ret);
++#endif
++      util_dynarray_foreach(&batch->jobs, void *, job) {
++         memset(*job, 0, 4 * 4);
++#if PAN_ARCH == 9
++         /* Memory-allocated IDVS writes the pointer and strides into DRAW. */
++         pan_unpack((struct mali_job_header_packed *)*job, JOB_HEADER, header);
++         if (header.type == MALI_JOB_TYPE_MALLOC_VERTEX) {
++            struct mali_draw_packed *dcd =
++               pan_section_ptr(*job, MALLOC_VERTEX_JOB, DRAW);
++            pan_unpack(dcd, DRAW, draw);
++            draw.vertex_array.pointer = 0;
++            draw.vertex_array.vertex_packet_stride = 0;
++            draw.vertex_array.vertex_attribute_stride = 0;
++            draw.vertex_array.packet = true;
++            MALI_DRAW_pack(dcd, &draw);
++         }
++#endif
++      }
+ 
+       /* Reset the tiler before re-issuing the batch */
+       if (batch->tiler.ctx_descs.cpu) {
+@@ -149,6 +172,7 @@
+       pandecode_next_frame(dev->debug.decode_ctx);
+ 
+    batch->issued = true;
++   return VK_SUCCESS;
+ }
+ 
+ static void
+@@ -304,8 +328,11 @@
+ 
+          panvk_add_wait_event_syncobjs(batch, in_fences, &nr_in_fences);
+ 
+-         panvk_queue_submit_batch(queue, cmdbuf, batch, bos, nr_bos, in_fences,
+-                                  nr_in_fences);
++         VkResult result = panvk_queue_submit_batch(queue, cmdbuf, batch, bos,
++                                                    nr_bos, in_fences,
++                                                    nr_in_fences);
++         if (result != VK_SUCCESS)
++            return result;
+ 
+          panvk_signal_event_syncobjs(queue, batch);
+       }
