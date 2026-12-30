@@ -66,7 +66,16 @@ jobs:
             --exclude='src/panfrost/vulkan/jm/panvk_vX_event.c' \
             --exclude='docs/*' \
             "$RUNNER_TEMP/noysz/patches-upstream/0001-base-upstream-rebase-52a7497a.patch"
-          echo "Patched Mesa cleanly (kept upstream jm/panvk_vX_gpu_queue.c and jm/panvk_vX_event.c)."
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('src/panfrost/vulkan/panvk_physical_device.c')
+          src = p.read_text()
+          old = '   switch (arch) {\n   case 6:\n   case 7:\n   case 11:\n   case 14:'
+          new = '   switch (arch) {\n   case 6:\n   case 7:\n   case 9:\n   case 11:\n   case 14:'
+          assert src.count(old) == 1, f'Expected 1 DRM arch switch, found {src.count(old)}'
+          p.write_text(src.replace(old, new, 1))
+          PY
+          echo "Patched Mesa cleanly (kept upstream jm/panvk_vX_gpu_queue.c, jm/panvk_vX_event.c, enabled arch 9 on DRM)."
 
       - name: Configure and build libvulkan_panfrost.so (panfrost DRM only)
         run: |
