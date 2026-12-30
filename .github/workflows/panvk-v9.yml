@@ -1,0 +1,137 @@
+name: Build experimental PanVK v9 (panfrost DRM)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - test/panvk-v9-drm
+    paths:
+      - .github/workflows/panvk-v9.yml
+
+permissions:
+  contents: read
+
+env:
+  MESA_COMMIT: feeadb5f55f4ba14a5c5ddc84ba20177e419cffb
+  NOYSZ_REPO: https://github.com/Noysz/panvk-g99-jm.git
+
+jobs:
+  build-panvk-v9:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - name: Install ARM64 Mesa PanVK build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bison flex gcc g++ git make ninja-build pkg-config \
+            python3 python3-mako python3-packaging python3-pip python3-yaml \
+            clang-18 llvm-18-dev libclang-18-dev libclang-cpp18-dev \
+            libclc-18-dev libspirv-llvm-translator-18-dev spirv-tools \
+            glslang-tools \
+            libdrm-dev libelf-dev libexpat1-dev zlib1g-dev libzstd-dev \
+            libvulkan-dev libwayland-dev wayland-protocols \
+            libx11-dev libx11-xcb-dev libxcb-dri3-dev libxcb-present-dev \
+            libxcb-randr0-dev libxcb-sync-dev libxcb-xfixes0-dev \
+            libxrandr-dev libxshmfence-dev \
+            binutils
+          python3 -m pip install --break-system-packages 'meson>=1.4.0'
+
+      - name: Check meson version
+        run: |
+          meson --version
+          ninja --version
+          llvm-config-18 --version
+
+      - name: Fetch upstream Mesa and Noysz v9 JM patches
+        run: |
+          mkdir -p "$RUNNER_TEMP/mesa" "$RUNNER_TEMP/noysz"
+          git -C "$RUNNER_TEMP/mesa" init -q
+          git -C "$RUNNER_TEMP/mesa" remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
+          git -C "$RUNNER_TEMP/mesa" fetch --depth 1 origin "$MESA_COMMIT"
+          git -C "$RUNNER_TEMP/mesa" checkout -q FETCH_HEAD
+          git clone --depth 1 "$NOYSZ_REPO" "$RUNNER_TEMP/noysz"
+          git -C "$RUNNER_TEMP/noysz" rev-parse HEAD > "$RUNNER_TEMP/noysz-commit.txt"
+
+      - name: Apply v9 JM rendering patch while keeping upstream DRM panfrost queue/events
+        run: |
+          cd "$RUNNER_TEMP/mesa"
+          git apply --check \
+            --exclude='src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c' \
+            --exclude='src/panfrost/vulkan/jm/panvk_vX_event.c' \
+            --exclude='docs/*' \
+            "$RUNNER_TEMP/noysz/patches-upstream/0001-base-upstream-rebase-52a7497a.patch"
+          git apply \
+            --exclude='src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c' \
+            --exclude='src/panfrost/vulkan/jm/panvk_vX_event.c' \
+            --exclude='docs/*' \
+            "$RUNNER_TEMP/noysz/patches-upstream/0001-base-upstream-rebase-52a7497a.patch"
+          echo "Patched Mesa cleanly (kept upstream jm/panvk_vX_gpu_queue.c and jm/panvk_vX_event.c)."
+
+      - name: Configure and build libvulkan_panfrost.so (panfrost DRM only)
+        run: |
+          export LLVM_CONFIG=llvm-config-18
+          export CC=gcc
+          export CXX=g++
+          cd "$RUNNER_TEMP/mesa"
+          meson setup build \
+            -Dbuildtype=release \
+            -Dvulkan-drivers=panfrost \
+            -Dgallium-drivers= \
+            -Dplatforms=x11,wayland \
+            -Dpanfrost-kmds=panfrost \
+            -Dbuild-tests=false \
+            -Db_ndebug=true \
+            -Dglx=disabled \
+            -Dgles2=disabled \
+            -Dopengl=false \
+            -Degl=disabled \
+            -Dgbm=disabled \
+            -Dllvm=enabled \
+            -Dmesa-clc=enabled \
+            -Dprecomp-compiler=enabled
+          ninja -C build src/panfrost/vulkan/libvulkan_panfrost.so
+
+      - name: Package artifact and inspect binary
+        run: |
+          out="$RUNNER_TEMP/panvk-v9-drm-arm64"
+          mkdir -p "$out"
+          cp "$RUNNER_TEMP/mesa/build/src/panfrost/vulkan/libvulkan_panfrost.so" "$out/"
+          cat > "$out/panfrost_v9_icd.aarch64.json" <<'EOF'
+          {
+              "ICD": {
+                  "api_version": "1.3.0",
+                  "library_path": "./libvulkan_panfrost.so"
+              },
+              "file_format_version": "1.0.0"
+          }
+          EOF
+          cat > "$out/README.txt" <<EOF
+          Experimental PanVK Valhall v9 (Mali-G57) driver built for Linux ARM64 DRM panfrost.
+          Mesa commit : $MESA_COMMIT
+          Patch source: $NOYSZ_REPO ($(cat "$RUNNER_TEMP/noysz-commit.txt"))
+          Patch file  : patches-upstream/0001-base-upstream-rebase-52a7497a.patch
+                        (excluding jm/panvk_vX_gpu_queue.c and jm/panvk_vX_event.c to keep DRM panfrost)
+
+          Safe non-destructive test on Tarkin (does NOT overwrite system Mesa):
+            tar -xzf ... # or unzip artifact into /tmp/panvk-v9
+            PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1 \\
+              VK_DRIVER_FILES=/tmp/panvk-v9/panfrost_v9_icd.aarch64.json \\
+              vulkaninfo --summary
+
+          Notes:
+            - Experimental build. Expect possible GPU hangs or rendering bugs.
+            - Requires glibc compatible with Ubuntu 24.04 ARM64 (or Debian 13).
+          EOF
+          nm -D "$out/libvulkan_panfrost.so" | grep vk_icdGetInstanceProcAddr
+          ldd "$out/libvulkan_panfrost.so" | tee "$out/ldd.txt"
+          (cd "$out" && sha256sum libvulkan_panfrost.so panfrost_v9_icd.aarch64.json > SHA256SUMS)
+          ls -lh "$out"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: panvk-v9-drm-arm64
+          path: ${{ runner.temp }}/panvk-v9-drm-arm64
+          if-no-files-found: error
+          retention-days: 14
