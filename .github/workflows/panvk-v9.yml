@@ -74,8 +74,15 @@ jobs:
           new = '   switch (arch) {\n   case 6:\n   case 7:\n   case 9:\n   case 11:\n   case 14:'
           assert src.count(old) == 1, f'Expected 1 DRM arch switch, found {src.count(old)}'
           p.write_text(src.replace(old, new, 1))
+
+          d = Path('src/panfrost/vulkan/panvk_vX_device.c')
+          dsrc = d.read_text()
+          dold = '   result = panvk_priv_bo_create(\n      device, 128 * 1024 * 1024,\n      PAN_KMOD_BO_FLAG_ALLOC_ON_FAULT,'
+          dnew = '   result = panvk_priv_bo_create(\n      device, 128 * 1024 * 1024,\n      PAN_KMOD_BO_FLAG_NO_MMAP | PAN_KMOD_BO_FLAG_ALLOC_ON_FAULT,'
+          assert dsrc.count(dold) == 1, f'Expected 1 tiler_heap create, found {dsrc.count(dold)}'
+          d.write_text(dsrc.replace(dold, dnew, 1))
           PY
-          echo "Patched Mesa cleanly (kept upstream jm/panvk_vX_gpu_queue.c, jm/panvk_vX_event.c, enabled arch 9 on DRM)."
+          echo "Patched Mesa cleanly (kept upstream jm/panvk_vX_gpu_queue.c, jm/panvk_vX_event.c, enabled arch 9 on DRM, restored NO_MMAP on tiler_heap)."
 
       - name: Configure and build libvulkan_panfrost.so (panfrost DRM only)
         run: |
