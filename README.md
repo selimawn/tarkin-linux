@@ -6,11 +6,21 @@ Tarkin Linux apporte un noyau ARM64 et un installateur USB à l’**ASUS Chromeb
 
 **[Télécharger la dernière image USB](https://github.com/selimawn/tarkin-linux/releases/latest)**
 
-1. Prends une clé USB de **8 Go minimum**. Dans la release, télécharge toutes les parties `tarkin-installer.img.xz.part-*` et le fichier `tarkin-installer.img.sha256`.
-2. Reconstitue et vérifie l’image, puis écris-la sur la clé. Cette étape efface la clé. [Linux](installer/README.md#linux) · [macOS](installer/README.md#macos) · [Windows](installer/README.md#windows)
-3. Branche la clé sur le Tarkin. En mode développeur avec le démarrage externe autorisé, appuie sur **Ctrl+U**. Dans le menu, choisis une distribution puis **Linux seul** ou **ChromeOS officiel + Linux**. Ces deux choix effacent le disque interne après confirmation. Si tu as déjà un dualboot Tarkin, **Démarrage et réparation** permet de remplacer Linux tout en gardant ChromeOS.
+Prévois une clé USB de **8 Go minimum**. Le script ci-dessous liste toutes les publications (en recommandant la dernière version stable), télécharge et assemble les parties, vérifie l’empreinte SHA-256, demande le disque cible avec **3 avertissements**, écrit la clé, la relit pour vérification puis la démonte :
 
-Le [guide de l’installateur](installer/README.md) détaille les prérequis, les confirmations et le premier démarrage.
+**Linux et macOS** (Terminal) :
+```sh
+curl -fsSL https://raw.githubusercontent.com/selimawn/tarkin-linux/main/installer/install.sh | sudo bash
+```
+
+**Windows** (PowerShell en tant qu’administrateur) :
+```powershell
+irm https://raw.githubusercontent.com/selimawn/tarkin-linux/main/installer/install.ps1 | iex
+```
+
+Branche ensuite la clé sur le Tarkin. En mode développeur avec le démarrage externe autorisé, appuie sur **Ctrl+U**. Dans le menu, choisis une distribution puis **Linux seul** ou **ChromeOS officiel + Linux**. Ces deux choix effacent le disque interne après confirmation. Si tu as déjà un dualboot Tarkin, **Démarrage et réparation** permet de remplacer Linux tout en gardant ChromeOS.
+
+Le [guide de l’installateur](installer/README.md) détaille aussi la méthode manuelle ([Linux](installer/README.md#linux) · [macOS](installer/README.md#macos) · [Windows](installer/README.md#windows)), les prérequis, les confirmations et le premier démarrage.
 
 ## Documentation
 

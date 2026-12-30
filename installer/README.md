@@ -2,7 +2,37 @@
 
 Cette clé est destinée à l’**ASUS Chromebook Tarkin, SKU 4101**. Le menu est en français avec un clavier AZERTY.
 
-## Télécharger l’image
+## Préparer la clé USB (script automatique)
+
+Prévois une clé USB de **8 Go minimum** et au moins **10 Go libres** dans le dossier temporaire de l’ordinateur qui prépare la clé.
+
+Le script liste toutes les publications GitHub (en recommandant la dernière version stable), télécharge et assemble les parties `part-*`, vérifie l’empreinte SHA-256, demande la clé cible avec **3 avertissements** (effacement, vérification du disque, confirmation `EFFACER <disque>`), écrit l’image, relit la clé pour vérifier son empreinte, puis la démonte/éjecte.
+
+### Script Linux et macOS
+
+Nécessite `curl` et Python 3 (avec `lzma` et `ssl`, installable via `brew install python` sur macOS ou `sudo apt install python3` sur Debian/Ubuntu).
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/selimawn/tarkin-linux/main/installer/install.sh | sudo bash
+```
+
+Si `/tmp` manque d’espace (ex. RAM disk sur Linux), passe un autre dossier :
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/selimawn/tarkin-linux/main/installer/install.sh | sudo bash -s -- --tmp-dir /chemin/avec/espace
+```
+
+### Script Windows
+
+Ouvre **PowerShell en tant qu’administrateur** et exécute :
+
+```powershell
+irm https://raw.githubusercontent.com/selimawn/tarkin-linux/main/installer/install.ps1 | iex
+```
+
+Si Python 3 est absent, le script propose de l’installer via `winget`. Pour passer un tag ou un dossier temporaire précis, télécharge [install.ps1](install.ps1) et lance-le avec `-Tag tarkin-v0.1.0` ou `-TmpDir D:\temp`.
+
+## Alternative manuelle : télécharger l’image
 
 Ouvre la [dernière publication GitHub](https://github.com/selimawn/tarkin-linux/releases/latest). Télécharge **toutes** les parties `tarkin-installer.img.xz.part-*` de cette publication et `tarkin-installer.img.sha256` dans le même dossier. Prévois une clé USB de **8 Go minimum** et au moins **12 Gio libres** sur l’ordinateur qui prépare la clé. La taille de l’image brute est de 6 Gio.
 
