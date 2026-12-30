@@ -32,7 +32,7 @@ jobs:
             libdrm-dev libelf-dev libexpat1-dev zlib1g-dev libzstd-dev \
             libvulkan-dev libwayland-dev wayland-protocols \
             libx11-dev libx11-xcb-dev libxcb-dri3-dev libxcb-present-dev \
-            libxcb-randr0-dev libxcb-sync-dev libxcb-xfixes0-dev \
+            libxcb-randr0-dev libxcb-shm0-dev libxcb-sync-dev libxcb-xfixes0-dev \
             libxrandr-dev libxshmfence-dev \
             binutils
           python3 -m pip install --break-system-packages 'meson>=1.4.0'
