@@ -79,7 +79,7 @@ jobs:
             -Dvulkan-drivers=panfrost \
             -Dgallium-drivers= \
             -Dplatforms=x11,wayland \
-            -Dpanfrost-kmds=panfrost \
+            -Dpanfrost-kmds=panfrost,panthor \
             -Dbuild-tests=false \
             -Db_ndebug=true \
             -Dglx=disabled \
