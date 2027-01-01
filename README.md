@@ -40,3 +40,12 @@ Le [guide de l’installateur](installer/README.md) détaille aussi la méthode 
 - [.github/workflows/](.github/workflows/) contient les tests automatiques et le build de publication ARM64.
 
 Les anciennes recherches et les journaux sont conservés dans le [dépôt Forgejo d’archive](https://git.selimawn.me/selimawn/tarkin-linux). Le développement et les publications de cette version se font sur GitHub.
+
+## Licence
+
+Le code original de Tarkin Linux, dont l’installateur, les scripts et les contributions au noyau, est distribué sous [GPL v2 uniquement (GPL-2.0-only)](LICENSE), sauf mention spécifique.
+
+- Les [correctifs du noyau](kernel/) conservent les mentions de licence des fichiers amont concernés.
+- Les [correctifs de `libva-v4l2_request`](installer/distros/ubuntu/libva-v4l2_request/patches/) suivent la licence du pilote, [GPL v3 ou ultérieure (GPL-3.0-or-later)](LICENSES/GPL-3.0.txt).
+- Les firmwares conservent la [licence MediaTek](firmware/LICENCE.mediatek). La base réglementaire Wi-Fi et sa signature sont accompagnées de la [notice wireless-regdb](firmware/regulatory.LICENSE).
+- Les [clés de test ChromiumOS](build/devkeys/) sont accompagnées de la [licence BSD à trois clauses de vboot_reference](LICENSES/vboot_reference.txt).
