@@ -1,3 +1,4 @@
+Gatekeeping is bad et ca fait 2 mois ca dort sur mon pc soo...
 # Tarkin Linux
 
 Tarkin Linux apporte un noyau ARM64 et un installateur USB à l’**ASUS Chromebook Tarkin**, plateforme Skywalker, SKU 4101, MediaTek MT8189. La clé installe Ubuntu 24.04 GNOME, Debian 13 minimal ou NixOS 26.05. Elle peut aussi préparer un double démarrage avec ChromeOS officiel.
